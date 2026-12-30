@@ -250,6 +250,20 @@ The table below preserves the **historical `P2-QF` CI verification results** rec
 
 ---
 
+## Collaboration & Onboarding
+
+| Audience / Topic | Guide |
+|---|---|
+| **Contributors (PRs, branches, commits, review)** | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| **Security, privacy & vulnerability disclosure** | [`SECURITY.md`](SECURITY.md) |
+| **AI Coding Agents (Codex, Antigravity, Claude Code)** | [`AGENTS.md`](AGENTS.md) · [`AI_AGENT_GUIDE.md`](docs/engineering/collaboration/AI_AGENT_GUIDE.md) |
+| **Local Development Setup (Windows 11 / platforms)** | [`DEVELOPMENT_SETUP.md`](docs/engineering/collaboration/DEVELOPMENT_SETUP.md) |
+| **Branch, Review & CI Policy** | [`BRANCH_AND_REVIEW_POLICY.md`](docs/engineering/collaboration/BRANCH_AND_REVIEW_POLICY.md) |
+
+> **Historical Publication Manifest:** [`GITHUB_PUBLICATION_MANIFEST.json`](docs/engineering/publication/GITHUB_PUBLICATION_MANIFEST.json) records the **initial 429-file publication baseline** committed at `94f6c7227d964553500cce60c2bbd9c3d238dea7`. Its 428 canonical Git blob hashes are preserved as historical provenance—do **not** validate those snapshot hashes against files edited in later commits.
+
+---
+
 ## Documentation Index
 
 | Category | Key Documents |

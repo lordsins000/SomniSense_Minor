@@ -9,7 +9,7 @@ This file is the central index and permanent placement policy for project docume
 1. **All new project documentation and engineering reports must live under `docs/`.** Choose the category subdirectory that best matches the document's purpose (see Section 2).
 2. **Never create arbitrary Markdown reports in the repository root.** The repository root is reserved strictly for:
    - `README.md` (project entry point)
-   - `LICENSE`, `CONTRIBUTING.md`, `AGENTS.md` (standard root metadata / agent instructions)
+   - `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md` (standard root metadata / agent instructions)
    - Mandatory configuration files, dependency manifests, and lockfiles (`pyproject.toml`, `uv.lock`, `.env.example`, `.gitattributes`, `.gitignore`, `.python-version`, `docker-compose.yml`).
 3. **Never duplicate existing documentation unnecessarily.** Update or extend an existing authoritative document when appropriate, or add a clearly named new file in the proper subdirectory.
 4. **Never move source code, migrations, or configuration files into `docs/`.**
@@ -23,6 +23,7 @@ This file is the central index and permanent placement policy for project docume
 |---|---|---|---|
 | **Architecture** | [`architecture/`](architecture/) | Active (`5` files + `database/`: `4` files) | System architecture designs, API contract catalog, backend target architecture, and authoritative `V1`–`V25` database schema package |
 | **Engineering** | [`engineering/`](engineering/) | Active (`25` files) | ADRs, implementation plans, runbooks, setup guides, storage/bundle specs, and handoffs |
+| **Collaboration & Onboarding** | [`engineering/collaboration/`](engineering/collaboration/) | Active (`3` files) | AI coding agent guide, consolidated development setup guide, and branch/review/CI policy |
 | **Engineering & Verification Reports** | [`engineering/verification/`](engineering/verification/) | Active (`16` reports + `17` user-supplied `.webp` screenshots) | Point-in-time engineering, environment remediation, documentation-organization, and phase verification reports |
 | **Security** | `security/` | Planned *(create on first doc)* | Security audits, threat models, vulnerability assessments, and hardening records *(current security/RLS specs also reside in `engineering/` and `quality_assurance/`)* |
 | **Research** | [`research/`](research/) | Active (`55` files) | Phase 4–6B experimental evaluations, ablation logs, and methodology reports |
@@ -63,4 +64,6 @@ This file is the central index and permanent placement policy for project docume
 - **Authoritative database schema reference (`V1`–`V25`):** [`architecture/DATABASE_SCHEMA_REFERENCE.md`](architecture/DATABASE_SCHEMA_REFERENCE.md)
 - **Database schema package (`pg_dump`, ER maps, JSON inventory, setup guide):** [`architecture/database/README.md`](architecture/database/README.md) · [`SOMNISENSE_SCHEMA_V1_V25.sql`](architecture/database/SOMNISENSE_SCHEMA_V1_V25.sql) · [`DATABASE_RELATIONSHIP_MAP.md`](architecture/database/DATABASE_RELATIONSHIP_MAP.md) · [`schema_inventory_v1_v25.json`](architecture/database/schema_inventory_v1_v25.json)
 - **Canonical agent instructions:** [`../AGENTS.md`](../AGENTS.md)
+- **Collaboration & onboarding:** [`../CONTRIBUTING.md`](../CONTRIBUTING.md) · [`../SECURITY.md`](../SECURITY.md) · [`engineering/collaboration/AI_AGENT_GUIDE.md`](engineering/collaboration/AI_AGENT_GUIDE.md) · [`engineering/collaboration/DEVELOPMENT_SETUP.md`](engineering/collaboration/DEVELOPMENT_SETUP.md) · [`engineering/collaboration/BRANCH_AND_REVIEW_POLICY.md`](engineering/collaboration/BRANCH_AND_REVIEW_POLICY.md)
+- **Historical initial publication manifest (`429`-file baseline commit `94f6c7227d964553500cce60c2bbd9c3d238dea7`):** [`engineering/publication/GITHUB_PUBLICATION_MANIFEST.json`](engineering/publication/GITHUB_PUBLICATION_MANIFEST.json) *(do not validate historical snapshot hashes against subsequent commits)*
 - **Professor ML training & dataset demonstration guide:** [`research/ML_TRAINING_AND_DATASET_DEMONSTRATION_GUIDE.md`](research/ML_TRAINING_AND_DATASET_DEMONSTRATION_GUIDE.md)

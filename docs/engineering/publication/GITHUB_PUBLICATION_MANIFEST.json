@@ -11,7 +11,13 @@
     "manifest_path": "docs/engineering/publication/GITHUB_PUBLICATION_MANIFEST.json",
     "included_in_original_485_baseline": false,
     "proposed_disposition_for_this_manifest": "INCLUDE",
-    "note": "New publication metadata file created after the 485-file baseline audit; recorded separately."
+    "note": "New publication metadata file created after the 485-file baseline audit; recorded separately.",
+    "historical_snapshot_scope": {
+      "scope": "HISTORICAL_INITIAL_PUBLICATION_BASELINE_ONLY",
+      "baseline_commit_sha": "94f6c7227d964553500cce60c2bbd9c3d238dea7",
+      "baseline_committed_file_count": 429,
+      "validation_rule": "Preserves the 428 original canonical Git blob hashes from the initial baseline commit 94f6c7227d964553500cce60c2bbd9c3d238dea7. Do not validate these historical snapshot hashes against files modified in subsequent commits."
+    }
   },
   "reconciliation": {
     "original_pending_baseline_total": 485,
