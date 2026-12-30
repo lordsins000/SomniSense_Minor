@@ -26,7 +26,11 @@ public class InferenceClientConfig {
         return executor;
     }
 
-    @Bean
+    public static final int HEALTH_PROBE_MAX_CONNECT_SECONDS = 3;
+    public static final int HEALTH_PROBE_MIN_READ_SECONDS = 2;
+    public static final int HEALTH_PROBE_MAX_READ_SECONDS = 5;
+
+    @Bean("fastApiRestClient")
     public RestClient fastApiRestClient(AppProperties props, Environment environment) {
         String normalizedBaseUrl = InternalUrlValidator.validateAndNormalizeBaseUrl(
                 "inference",
@@ -36,12 +40,31 @@ public class InferenceClientConfig {
         );
         int connSec = Math.max(1, props.inference().connectTimeoutSeconds());
         int reqSec = Math.max(5, Math.min(props.inference().requestTimeoutSeconds(), props.async().runTimeoutSeconds()));
+        return buildRestClient(normalizedBaseUrl, connSec, reqSec);
+    }
+
+    @Bean("fastApiHealthRestClient")
+    public RestClient fastApiHealthRestClient(AppProperties props, Environment environment) {
+        String normalizedBaseUrl = InternalUrlValidator.validateAndNormalizeBaseUrl(
+                "inference",
+                props.inference().baseUrl(),
+                props.inference().enabled(),
+                environment
+        );
+        int connSec = Math.max(1, Math.min(props.inference().connectTimeoutSeconds(), HEALTH_PROBE_MAX_CONNECT_SECONDS));
+        int readSec = Math.max(HEALTH_PROBE_MIN_READ_SECONDS,
+                Math.min(props.inference().requestTimeoutSeconds(), HEALTH_PROBE_MAX_READ_SECONDS));
+        return buildRestClient(normalizedBaseUrl, connSec, readSec);
+    }
+
+    private static RestClient buildRestClient(String normalizedBaseUrl, int connectSeconds, int readSeconds) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(connSec))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofSeconds(connectSeconds))
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
-        factory.setReadTimeout(Duration.ofSeconds(reqSec));
+        factory.setReadTimeout(Duration.ofSeconds(readSeconds));
         return RestClient.builder()
                 .baseUrl(normalizedBaseUrl)
                 .requestFactory(factory)

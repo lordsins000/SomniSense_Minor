@@ -314,15 +314,19 @@ class M5Stage3BDurableQueueIntegrationTest {
 
     private SeededSession seedTenantAndSession(UUID tenantId, String pseudonym) {
         TransactionTemplate adminTx = new TransactionTemplate(txManager);
-        return DbContextHolder.runWithContext(
+        DbContextHolder.runWithContextVoid(
                 DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "m5_3b_admin",
                         Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3b_admin"),
+                () -> adminTx.executeWithoutResult(status -> jdbcTemplate.update(
+                        "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) "
+                                + "VALUES (?, ?, ?, 'ACTIVE') ON CONFLICT (tenant_id) DO NOTHING",
+                        tenantId, "slug-" + tenantId.toString().substring(0, 8), "Tenant " + tenantId
+                ))
+        );
+        return DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "m5_3b_researcher",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3b_researcher"),
                 () -> adminTx.execute(status -> {
-                    jdbcTemplate.update(
-                            "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) "
-                                    + "VALUES (?, ?, ?, 'ACTIVE') ON CONFLICT (tenant_id) DO NOTHING",
-                            tenantId, "slug-" + tenantId.toString().substring(0, 8), "Tenant " + tenantId
-                    );
                     UUID patientId = UUID.randomUUID();
                     jdbcTemplate.update(
                             "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) "

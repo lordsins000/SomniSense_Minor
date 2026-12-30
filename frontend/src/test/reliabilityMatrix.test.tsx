@@ -286,7 +286,7 @@ describe('M1-E reliability & failure mode matrix', () => {
     expect(queryClient.getQueryCache().getAll().length).toBeGreaterThan(0);
 
     return401 = true;
-    await user.click(screen.getByRole('button', { name: 'Refresh List' }));
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
 
     await waitFor(() =>
       expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument(),

@@ -1,0 +1,79 @@
+{
+  "qualification": "SOMNISENSE ADVANCED bounded multi-patient concurrency",
+  "verdict": "FAIL",
+  "multi_patient_concurrency_qualified": false,
+  "git_head_short": "0e41300",
+  "run_id": "smoke-20261228-170334-db74ca",
+  "runtime_root": "data/smoke_runtime/concurrency-20261228-run-02",
+  "database": {"name":"somnisense_smoke_smoke_20261228_170334_db74ca","container":"somnisense-smoke-pg19-smoke-20261228-170334-db74ca","host_port":32768,"migrations":"V1-V25","migrations_applied":25,"force_rls_tables":"29/29","application_role_nobypassrls":true},
+  "model": {
+    "bundle_id":"P6B_Hardened6B_DualPath_PlattCal_v1",
+    "artifact_count_verified":27,
+    "bundle_sha256":"8c4b01697e95153748f55a6fc8c93f3fb1b5f14b391fb24a76343fa11eda7358",
+    "calibrator_sha256":"30c8c8a2d3e16862e33d9e3729097e08c47bf70242481c8e56aca9e29fa7fd34",
+    "runtime_bundle_verified":true
+  },
+  "t1": {
+    "status":"FAIL",
+    "patients":1,
+    "patient_pseudonym":"ADV_SIM_202612281738",
+    "patient_id":"5569709b-b940-4212-91ef-6e0e2ebd1ffc",
+    "session_id":"eb65e77e-a328-4a31-9fc9-6a3f837e195c",
+    "session_patient_association_correct":true,
+    "assets_accepted":2,
+    "assets_rejected":0,
+    "asset_upload_http_status":200,
+    "asset_upload_latency_ms":208.1622,
+    "asset_hashes_match_local":true,
+    "assets":[
+      {"kind":"RAW_AUDIO_WAV","filename":"synthetic-audio.wav","duration_seconds":60,"sample_rate_hz":16000,"channels":1,"bits_per_sample":16,"byte_size":1920044,"sha256":"654d6b0b57d25dc6aaebda5e7db0855b596d325d822af026d2a36a55b53b60f3","mapping":"AUTO_MAPPED","validation_status":"UNKNOWN"},
+      {"kind":"SPO2_1HZ_CSV","filename":"synthetic-spo2.csv","rows":60,"coverage_seconds":59,"byte_size":543,"sha256":"7798268bee822a0bf4a0d7ea6b15fb14fca81b3c86655e1b48d45e95a8186db6","mapping":"AUTO_MAPPED","validation_status":"UNKNOWN"}
+    ],
+    "technical_readiness":"READY_FOR_PROCESSING",
+    "finalize_http_status":200,
+    "finalize_latency_ms":66.3097,
+    "finalized_at_returned":"28-12-2026 17:12:06",
+    "post_finalize_lifecycle_status":"CREATED",
+    "quality_check_http_status":500,
+    "quality_check_error_code":"INTERNAL_ERROR",
+    "quality_assessments_persisted":0,
+    "prediction_runs_created":0,
+    "inference_dispatched":false,
+    "automatic_retry":false
+  },
+  "t2": {"status":"NOT_RUN","patients":2,"accepted_inference_submissions":0,"reason":"T1 quality-check gate failed"},
+  "t3": {"status":"NOT_RUN","patients":4,"accepted_inference_submissions":0,"reason":"T2 not eligible"},
+  "performance": {
+    "inference_acceptance_latency_ms":null,
+    "queue_wait_ms":null,
+    "inference_execution_ms":null,
+    "total_inference_completion_ms":null,
+    "observed_studies_per_hour":null,
+    "postgres_connections":null,
+    "maximum_gpu_inference_concurrency":null,
+    "duplicate_run_check":"No runs existed; duplicate-run behaviour not exercised",
+    "cross_patient_association_check":"Only T1 patient/session and asset association verified; no inference results existed"
+  },
+  "initial_resources": {
+    "host_ram_total_gib":23.64,
+    "host_ram_free_gib":6.69,
+    "smoke_preferred_free_ram_gib":3.5,
+    "cpu_preflight_samples_pct":[9,11],
+    "gpu":"NVIDIA GeForce RTX 5050 Laptop GPU",
+    "gpu_utilization_pct":10,
+    "gpu_vram_used_mib":739,
+    "gpu_vram_total_mib":8151
+  },
+  "cleanup": {
+    "task_owned_processes_gracefully_stopped":true,
+    "task_owned_disposable_container_removed":true,
+    "task_owned_storage_removed":true,
+    "task_owned_fixtures_removed":true,
+    "task_owned_secret_file_removed":true,
+    "task_ports_closed":true,
+    "raw_runtime_logs_preserved":"data/smoke_runtime/concurrency-20261228-run-02/logs/smoke-20261228-170334-db74ca",
+    "preexisting_smoke_root_untouched":true,
+    "persistent_uat_unchanged":true,
+    "preexisting_compose_stack_unchanged":true
+  }
+}

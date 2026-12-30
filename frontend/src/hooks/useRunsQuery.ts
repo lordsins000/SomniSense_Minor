@@ -32,7 +32,7 @@ export function useRunsQuery(sessionId: string | undefined, options: UseRunsQuer
       if (!pollWhenActive || q.state.status === 'error' || q.state.error !== null) {
         return false;
       }
-      const runs = q.state.data ?? [];
+      const runs = Array.isArray(q.state.data) ? q.state.data : [];
       return runs.some((run) => isActiveJobStatus(run.jobStatus)) ? RUN_POLL_INTERVAL_MS : false;
     },
   });
@@ -40,8 +40,11 @@ export function useRunsQuery(sessionId: string | undefined, options: UseRunsQuer
   // Track active -> terminal transitions so session lifecycleStatus & run details refresh cleanly.
   const prevStatusMapRef = useRef<Map<string, JobStatus>>(new Map());
   useEffect(() => {
+    prevStatusMapRef.current.clear();
+  }, [sessionId]);
+  useEffect(() => {
     const items = query.data;
-    if (!items || !validId || !sessionId) {
+    if (!Array.isArray(items) || !validId || !sessionId) {
       return;
     }
     const transitionedRunIds: string[] = [];

@@ -59,11 +59,12 @@ class P2V14MigrationAndUpgradeTest {
             st.execute("CREATE DATABASE somnisense_clean_v14 OWNER somnisense_migrator");
         }
 
-        // 1. Clean V1-V14 migration on fresh DB
+        // 1. Historical clean V1-V14 migration boundary on fresh DB (V15-V25 verified independently)
         String cleanUrl = postgres.getJdbcUrl().replace("/somnisense_advanced", "/somnisense_clean_v14");
         Flyway cleanFlyway = Flyway.configure()
                 .dataSource(cleanUrl, "somnisense_migrator", "v14_mig_pwd")
                 .locations("classpath:db/migration")
+                .target("14")
                 .load();
         var cleanRes = cleanFlyway.migrate();
         assertThat(cleanRes.migrationsExecuted).isEqualTo(14);
@@ -142,6 +143,7 @@ class P2V14MigrationAndUpgradeTest {
         Flyway upgradeToV14 = Flyway.configure()
                 .dataSource(postgres.getJdbcUrl(), "somnisense_migrator", "v14_mig_pwd")
                 .locations("classpath:db/migration")
+                .target("14")
                 .load();
         var r14 = upgradeToV14.migrate();
         assertThat(r14.migrationsExecuted).isEqualTo(1);

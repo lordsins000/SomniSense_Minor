@@ -8,6 +8,16 @@ interface SessionStatusControlProps {
   compact?: boolean;
 }
 
+function getUniqueActiveTenants(memberships?: readonly { tenantId: string; tenantSlug: string; membershipStatus: string }[]) {
+  return Array.from(
+    new Map(
+      (memberships ?? [])
+        .filter((m) => m.membershipStatus === 'ACTIVE')
+        .map((m) => [m.tenantId, m.tenantSlug]),
+    ).entries(),
+  );
+}
+
 export function SessionStatusControl({ compact = false }: SessionStatusControlProps) {
   const auth = useOptionalAuth();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -80,6 +90,35 @@ export function SessionStatusControl({ compact = false }: SessionStatusControlPr
                         <p className="break-all text-xs text-ink-secondary">{auth.activeTenantId}</p>
                       </div>
                     )}
+                    {(() => {
+                      const uniqueTenants = getUniqueActiveTenants(auth.session.tenantMemberships);
+                      if (uniqueTenants.length <= 1) {
+                        return null;
+                      }
+                      return (
+                        <div>
+                          <label
+                            htmlFor="active-tenant-select"
+                            className="block text-[11px] font-medium text-ink-muted"
+                          >
+                            Switch tenant
+                          </label>
+                          <select
+                            id="active-tenant-select"
+                            aria-label="Active tenant"
+                            value={auth.activeTenantId ?? ''}
+                            onChange={(e) => auth.setActiveTenantId(e.target.value || null)}
+                            className="mt-1 w-full rounded border border-border-control bg-panel px-2 py-1 text-xs text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
+                          >
+                            {uniqueTenants.map(([tid, slug]) => (
+                              <option key={tid} value={tid}>
+                                {slug} ({tid.slice(0, 8)})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })()}
                   </>
                 )}
                 {auth.error && (
@@ -196,9 +235,31 @@ export function SessionStatusControl({ compact = false }: SessionStatusControlPr
           {auth.session.displayName ?? auth.session.subject}
         </Badge>
 
-        <Badge variant="neutral" mono className="hidden md:inline-flex" title={auth.activeTenantId ?? 'Default active tenant binding'}>
-          {auth.activeTenantId ? `Tenant ${auth.activeTenantId.slice(0, 8)}…` : 'Tenant: Default'}
-        </Badge>
+        {(() => {
+          const uniqueTenants = getUniqueActiveTenants(auth.session.tenantMemberships);
+          if (uniqueTenants.length <= 1) {
+            return (
+              <Badge variant="neutral" mono className="hidden md:inline-flex" title={auth.activeTenantId ?? 'Default active tenant binding'}>
+                {auth.activeTenantId ? `Tenant ${auth.activeTenantId.slice(0, 8)}…` : 'Tenant: Default'}
+              </Badge>
+            );
+          }
+          return (
+            <select
+              id="active-tenant-select"
+              aria-label="Active tenant"
+              value={auth.activeTenantId ?? ''}
+              onChange={(e) => auth.setActiveTenantId(e.target.value || null)}
+              className="hidden h-8 max-w-44 rounded border border-border-control bg-panel px-2 font-mono text-xs text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus md:inline-flex"
+            >
+              {uniqueTenants.map(([tid, slug]) => (
+                <option key={tid} value={tid}>
+                  {slug} ({tid.slice(0, 8)})
+                </option>
+              ))}
+            </select>
+          );
+        })()}
 
         <Badge variant="neutral" mono className="hidden sm:inline-flex">
           {auth.authMode === 'bff-oidc'

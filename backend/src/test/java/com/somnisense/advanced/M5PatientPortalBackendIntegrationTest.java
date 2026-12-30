@@ -127,24 +127,43 @@ class M5PatientPortalBackendIntegrationTest {
         grantMembership(adminJwt, tenantB, patientB1UserId, "patient");
         String patientB1Jwt = localJwtService.mintToken("m5_pat_b1", List.of("patient"), 900L);
 
-        // 1. Patient registry: researcher creates real & synthetic patients in Tenant A; admin creates real patient in Tenant B
+        // 1. Patient registry: researcher creates real & synthetic patients in Tenant A and Tenant B (F-015a: admin denied clinical patient writes)
+        grantMembership(adminJwt, tenantB, fetchMeUserId(researcherJwt), "researcher_analyst");
         UUID patA1 = createPatient(researcherJwt, TENANT_A, "ADV_APSAA_3101", "APSAA_V2");
         UUID patA2 = createPatient(researcherJwt, TENANT_A, "ADV_APSAA_3102", "APSAA_V2");
         UUID patASynth = createPatient(researcherJwt, TENANT_A, "ADV_SIM_3101", "SYNTHETIC_SIM");
-        UUID patB1 = createPatient(adminJwt, tenantB, "ADV_APSAA_3201", "APSAA_V2");
+        UUID patB1 = createPatient(researcherJwt, tenantB, "ADV_APSAA_3201", "APSAA_V2");
 
-        // Global pseudonym uniqueness returns 409 even across tenants without leaking cross-tenant entity
+        // P1.3 F-015a: pure system_admin cannot create or read clinical patient records
         mockMvc.perform(post("/api/v1/patients")
                         .header("Authorization", "Bearer " + adminJwt)
                         .header("X-Tenant-ID", tenantB.toString())
                         .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"patientPseudonym\":\"ADV_APSAA_3998\",\"cohortOrigin\":\"APSAA_V2\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/patients/" + patA1)
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", tenantB.toString()))
+                .andExpect(status().isForbidden());
+
+        // P1.3 F-006: pseudonym uniqueness is tenant-scoped (duplicate allowed in Tenant B, conflict within Tenant A)
+        mockMvc.perform(post("/api/v1/patients")
+                        .header("Authorization", "Bearer " + researcherJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"patientPseudonym\":\"ADV_APSAA_3101\",\"cohortOrigin\":\"APSAA_V2\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_PSEUDONYM_UNAVAILABLE"));
+        mockMvc.perform(post("/api/v1/patients")
+                        .header("Authorization", "Bearer " + researcherJwt)
+                        .header("X-Tenant-ID", tenantB.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"patientPseudonym\":\"ADV_APSAA_3101\",\"cohortOrigin\":\"APSAA_V2\"}"))
+                .andExpect(status().isCreated());
 
-        // Cross-tenant patient lookup returns 404 via PostgreSQL FORCE RLS
+        // Cross-tenant patient lookup by researcher without membership or against wrong tenant returns 404 via PostgreSQL FORCE RLS
         mockMvc.perform(get("/api/v1/patients/" + patA1)
-                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("Authorization", "Bearer " + researcherJwt)
                         .header("X-Tenant-ID", tenantB.toString()))
                 .andExpect(status().isNotFound());
 
@@ -167,21 +186,30 @@ class M5PatientPortalBackendIntegrationTest {
                         .header("Authorization", "Bearer " + reviewerJwt))
                 .andExpect(status().isForbidden());
 
+        // P1.3 Closeout: omitting X-Tenant-ID on admin patient-link endpoints fails closed with 400 TENANT_CONTEXT_REQUIRED
+        mockMvc.perform(get("/api/v1/admin/patient-links")
+                        .header("Authorization", "Bearer " + adminJwt))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("TENANT_CONTEXT_REQUIRED"));
+
         // Synthetic patient linking forbidden
         mockMvc.perform(put("/api/v1/admin/patients/" + patASynth + "/user-links/" + patientA1UserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN"));
 
         // Linking Tenant A patient to Tenant B user rejected (missing ACTIVE patient membership in Tenant A)
         mockMvc.perform(put("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientB1UserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_ROLE_MEMBERSHIP_REQUIRED"));
 
         // Valid 1:1 links in Tenant A & Tenant B
         mockMvc.perform(put("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA1UserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.linkStatus").value("ACTIVE"));
 
@@ -193,38 +221,43 @@ class M5PatientPortalBackendIntegrationTest {
 
         // Second user for same patient -> 409 PATIENT_ALREADY_LINKED; same user for second patient -> 409 USER_ALREADY_LINKED_TO_PATIENT
         mockMvc.perform(put("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA2UserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_ALREADY_LINKED"));
 
         mockMvc.perform(put("/api/v1/admin/patients/" + patA2 + "/user-links/" + patientA1UserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("USER_ALREADY_LINKED_TO_PATIENT"));
 
-        // Retrieval endpoints show Tenant A links only under Tenant A
+        // Retrieval endpoints show Tenant A links only under Tenant A with patientPseudonym minimized (null)
         mockMvc.perform(get("/api/v1/admin/patients/" + patA1 + "/user-links")
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].oidcSubject").value("m5_pat_a1"));
+                .andExpect(jsonPath("$[0].oidcSubject").value("m5_pat_a1"))
+                .andExpect(jsonPath("$[0].patientPseudonym").isEmpty());
 
         mockMvc.perform(get("/api/v1/admin/patient-links")
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].patientId").value(patA1.toString()));
+                .andExpect(jsonPath("$[0].patientId").value(patA1.toString()))
+                .andExpect(jsonPath("$[0].patientPseudonym").isEmpty());
 
         // 3. Create sessions & runs for patA1, patA2, patB1 (including completed + failed runs and interval events)
         UUID sessA1 = createSession(researcherJwt, TENANT_A, "ADV_APSAA_3101");
         UUID sessA2 = createSession(researcherJwt, TENANT_A, "ADV_APSAA_3102");
-        grantMembership(adminJwt, tenantB, fetchMeUserId(researcherJwt), "researcher_analyst");
         UUID sessB1 = createSession(researcherJwt, tenantB, "ADV_APSAA_3201");
 
         seedRunsForSession(TENANT_A, sessA1, true);
         seedRunsForSession(tenantB, sessB1, false);
 
-        // 4. Consent gating: linked patient without consent gets NONE and 403 PORTAL_CONSENT_REQUIRED on summary
+        // 4. Legacy AI summary is disabled by default (P6 H-3) -> 403 LEGACY_PATIENT_SUMMARY_DISABLED (with DENY audit)
         mockMvc.perform(get("/api/v1/patient/consent")
                         .header("Authorization", "Bearer " + patientA1Jwt))
                 .andExpect(status().isOk())
@@ -234,7 +267,7 @@ class M5PatientPortalBackendIntegrationTest {
         mockMvc.perform(get("/api/v1/patient/summary")
                         .header("Authorization", "Bearer " + patientA1Jwt))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("PORTAL_CONSENT_REQUIRED"));
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
 
         // Patient cannot self-grant consent via governance endpoint
         mockMvc.perform(post("/api/v1/patients/" + patA1 + "/consent")
@@ -249,7 +282,7 @@ class M5PatientPortalBackendIntegrationTest {
         mockMvc.perform(get("/api/v1/patient/summary").header("Authorization", "Bearer " + adminJwt))
                 .andExpect(status().isForbidden());
 
-        // Researcher grants PORTAL_SUMMARY_READ consent for patA1 -> patient reads sanitized summary
+        // Researcher grants PORTAL_SUMMARY_READ consent for patA1 -> legacy summary STILL fails closed (P6 H-3)
         mockMvc.perform(post("/api/v1/patients/" + patA1 + "/consent")
                         .header("Authorization", "Bearer " + researcherJwt)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -257,57 +290,24 @@ class M5PatientPortalBackendIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.effectiveStatus").value("GRANTED"));
 
-        MvcResult summaryRes = mockMvc.perform(get("/api/v1/patient/summary")
+        mockMvc.perform(get("/api/v1/patient/summary")
                         .header("Authorization", "Bearer " + patientA1Jwt))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.patientId").value(patA1.toString()))
-                .andExpect(jsonPath("$.patientPseudonym").value("ADV_APSAA_3101"))
-                .andExpect(jsonPath("$.nonClinicalDisclaimer").value("NON_CLINICAL_RESEARCH_PROTOTYPE_ONLY"))
-                .andExpect(jsonPath("$.sessionCount").value(1))
-                .andExpect(jsonPath("$.sessions[0].sessionId").value(sessA1.toString()))
-                .andExpect(jsonPath("$.sessions[0].runs.length()").value(2))
-                .andReturn();
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
 
-        String rawSummaryJson = summaryRes.getResponse().getContentAsString();
-        assertThat(rawSummaryJson).doesNotContain(
-                "ownerSubject",
-                "m5_researcher",
-                "outputNpzUri",
-                "outputNpzKey",
-                "outputNpzSha256",
-                "calibratorSha256",
-                "hysteresisConfig",
-                "hardQualityMaskedReasons",
-                "storageKey",
-                "validAudioPct",
-                "SYNTHETIC_INTERNAL_CODE",
-                "onsetRelS",
-                "offsetRelS",
-                "peakProb",
-                "meanProb",
-                "R6_Composite_Hardened6B",
-                "intervalId",
-                sessA2.toString(),
-                sessB1.toString()
-        );
-        JsonNode runsNode = objectMapper.readTree(rawSummaryJson).get("sessions").get(0).get("runs");
-        JsonNode failedRun = runsNode.get(0).get("jobStatus").asText().equals("FAILED") ? runsNode.get(0) : runsNode.get(1);
-        JsonNode completedRun = runsNode.get(0).get("jobStatus").asText().equals("COMPLETED") ? runsNode.get(0) : runsNode.get(1);
-        assertThat(completedRun.get("abstainPct").asDouble()).isEqualTo(8.5);
-        assertThat(failedRun.get("abstainPct").isNull()).isTrue();
-        assertThat(failedRun.get("eventRatePerValidHour").isNull()).isTrue();
-
-        // Patient own session summary works; other-patient and cross-tenant sessions fail with 404
+        // Session-scoped legacy summary endpoints remain disabled for own, other-patient, and cross-tenant requests
         mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessA1)
                         .header("Authorization", "Bearer " + patientA1Jwt))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.sessionId").value(sessA1.toString()));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
         mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessA2)
                         .header("Authorization", "Bearer " + patientA1Jwt))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
         mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessB1)
                         .header("Authorization", "Bearer " + patientA1Jwt))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
 
         // Cross-tenant header spoofing by patientA1 rejected
         mockMvc.perform(get("/api/v1/patient/summary")
@@ -315,32 +315,49 @@ class M5PatientPortalBackendIntegrationTest {
                         .header("X-Tenant-ID", tenantB.toString()))
                 .andExpect(status().isForbidden());
 
-        // Governance consent read + error paths (clinician_reviewer 403, unlinked/synthetic 409/400, mismatched userId 409)
+        // Governance consent read + error paths (clinician_reviewer allowed per F-005/F-006, admin 403 per F-015a, unlinked/synthetic 409/400, mismatched userId 409)
         mockMvc.perform(get("/api/v1/patients/" + patA1 + "/consent")
-                        .header("Authorization", "Bearer " + researcherJwt))
+                        .header("Authorization", "Bearer " + researcherJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.effectiveStatus").value("GRANTED"));
 
         mockMvc.perform(get("/api/v1/patients/" + patA1 + "/consent")
-                        .header("Authorization", "Bearer " + reviewerJwt))
+                        .header("Authorization", "Bearer " + reviewerJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.effectiveStatus").value("GRANTED"));
+
+        mockMvc.perform(get("/api/v1/patients/" + patA1 + "/consent")
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isForbidden());
 
         mockMvc.perform(post("/api/v1/patients/" + patASynth + "/consent")
                         .header("Authorization", "Bearer " + adminJwt)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"eventType\":\"GRANTED\",\"policyVersion\":\"m5-portal-v1\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/patients/" + patASynth + "/consent")
+                        .header("Authorization", "Bearer " + researcherJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"eventType\":\"GRANTED\",\"policyVersion\":\"m5-portal-v1\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN"));
 
         mockMvc.perform(post("/api/v1/patients/" + patA2 + "/consent")
-                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("Authorization", "Bearer " + researcherJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"eventType\":\"GRANTED\",\"policyVersion\":\"m5-portal-v1\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_PORTAL_LINK_REQUIRED"));
 
         mockMvc.perform(post("/api/v1/patients/" + patA1 + "/consent")
-                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("Authorization", "Bearer " + researcherJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"eventType\":\"GRANTED\",\"policyVersion\":\"m5-portal-v1\",\"userId\":\"" + patientA2UserId + "\"}"))
                 .andExpect(status().isConflict())
@@ -363,23 +380,25 @@ class M5PatientPortalBackendIntegrationTest {
         mockMvc.perform(get("/api/v1/patient/summary")
                         .header("Authorization", "Bearer " + patientA1Jwt))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("PORTAL_CONSENT_REQUIRED"));
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
 
         // Re-grant -> revoke link -> unlinked withdrawal 403 -> relink patA1 to patientA2 does NOT inherit prior consent
         mockMvc.perform(post("/api/v1/patients/" + patA1 + "/consent")
-                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("Authorization", "Bearer " + researcherJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"eventType\":\"GRANTED\",\"policyVersion\":\"m5-portal-v1\"}"))
                 .andExpect(status().isCreated());
 
         mockMvc.perform(delete("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA1UserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isNoContent());
 
         mockMvc.perform(get("/api/v1/patient/summary")
                         .header("Authorization", "Bearer " + patientA1Jwt))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("PATIENT_PORTAL_LINK_REQUIRED"));
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
 
         mockMvc.perform(post("/api/v1/patient/consent/withdraw")
                         .header("Authorization", "Bearer " + patientA1Jwt))
@@ -387,14 +406,15 @@ class M5PatientPortalBackendIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_PORTAL_LINK_REQUIRED"));
 
         mockMvc.perform(put("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA2UserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.linkStatus").value("ACTIVE"));
 
         mockMvc.perform(get("/api/v1/patient/summary")
                         .header("Authorization", "Bearer " + patientA2Jwt))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("PORTAL_CONSENT_REQUIRED"));
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
 
         // PENDING_ACTIVATION user immediately denied on /api/v1/patient/summary
         mockMvc.perform(post("/api/v1/admin/users")
@@ -437,9 +457,9 @@ class M5PatientPortalBackendIntegrationTest {
                 "ADMIN_PATIENT_USER_LINK",
                 "ADMIN_PATIENT_USER_REVOKE",
                 "PATIENT_CONSENT_GRANTED",
-                "PATIENT_CONSENT_WITHDRAWN",
-                "PATIENT_SUMMARY_READ"
+                "PATIENT_CONSENT_WITHDRAWN"
         );
+        assertThat(allowActions).doesNotContain("PATIENT_SUMMARY_READ");
 
         MvcResult auditDenyRes = mockMvc.perform(get("/api/v1/audit-logs")
                         .header("Authorization", "Bearer " + adminJwt)
@@ -453,14 +473,15 @@ class M5PatientPortalBackendIntegrationTest {
             denySummary.add(entry.get("actionType").asText() + "|" + entry.get("actorSubject").asText() + "|" + entry.get("targetResource").asText());
         }
         assertThat(denySummary).anyMatch(s -> s.startsWith("ADMIN_PATIENT_USER_LINK|m5_admin|patient:" + patASynth));
-        assertThat(denySummary).anyMatch(s -> s.startsWith("PATIENT_CONSENT_WRITE|m5_admin|patient:" + patASynth));
-        assertThat(denySummary).anyMatch(s -> s.startsWith("PATIENT_SUMMARY_READ|m5_pat_a1|patient:" + patA1));
+        assertThat(denySummary).anyMatch(s -> s.startsWith("PATIENT_CONSENT_WRITE|m5_researcher|patient:" + patASynth));
+        assertThat(denySummary).anyMatch(s -> s.startsWith("PATIENT_SUMMARY_READ|m5_pat_a1|system:patient_summary"));
+        assertThat(denySummary).anyMatch(s -> s.startsWith("PATIENT_SUMMARY_READ|m5_pat_a1|session:" + sessA1));
         assertThat(denySummary).anyMatch(s -> s.startsWith("PATIENT_CONSENT_WITHDRAWN|m5_pat_a1|"));
     }
 
     private void seedRunsForSession(UUID tenantId, UUID sessionId, boolean includeCompletedWithIntervals) {
         UUID mainRunId = DbContextHolder.runWithContext(
-                DbExecutionContext.authenticatedUser(tenantId, null, "seed-admin", List.of("ROLE_system_admin"), null, null),
+                DbExecutionContext.authenticatedUser(tenantId, null, "seed-researcher", List.of("ROLE_researcher_analyst"), null, null),
                 () -> new TransactionTemplate(txManager).execute(status -> {
                     RecordingSessionEntity session = sessionRepository.findById(sessionId).orElseThrow();
                     ModelVersionEntity model = modelVersionRepository.findAllByOrderByCreatedAtDesc().get(0);

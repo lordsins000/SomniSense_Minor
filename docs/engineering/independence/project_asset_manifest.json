@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at_utc": "2026-12-30T08:18:09.152483+00:00",
+  "canonical_project_root": "C:\\Users\\LORD\\Downloads\\Advanced_Minor\\SomniSense_Minor",
+  "runtime_bundle": {
+    "bundle_id": "P6B_Hardened6B_DualPath_PlattCal_v1",
+    "bundle_version": "1.0.0",
+    "local_path": "data/runtime_bundles/P6B_Hardened6B_DualPath_PlattCal_v1",
+    "file_count": 28,
+    "total_bytes": 1456198,
+    "canonical_bundle_sha256": "8c4b01697e95153748f55a6fc8c93f3fb1b5f14b391fb24a76343fa11eda7358",
+    "canonical_4fold_calibrator_sha256": "30c8c8a2d3e16862e33d9e3729097e08c47bf70242481c8e56aca9e29fa7fd34",
+    "all_pt_weights_only_ok": true,
+    "pickle_files_count": 0
+  },
+  "localized_research_artifacts": {
+    "experiment_outputs": {
+      "local_path": "data/research_artifacts/experiment_outputs",
+      "file_count": 75,
+      "total_bytes": 120231147
+    },
+    "manifests_non_private": {
+      "local_path": "data/research_artifacts/manifests",
+      "file_count": 35,
+      "total_bytes": 1875823
+    },
+    "excluded_private_manifests_count": 3,
+    "excluded_private_manifests": [
+      "apsaa_pseudonym_map_PRIVATE.json",
+      "osasud_pseudonym_map_PRIVATE.json",
+      "sdb19070_pseudonym_map_PRIVATE.json"
+    ]
+  },
+  "localized_datasets": {
+    "ucddb_pilot_files": 8,
+    "ucddb_pilot_bytes": 62709825,
+    "osasud_processed_files": 2,
+    "osasud_processed_bytes": 3548654
+  },
+  "pre_edit_backup": "_preservation_backup/independence_pre_edit_20261230_081619",
+  "transfer_summary": {
+    "copied_count": 120,
+    "skipped_count": 3,
+    "total_bytes_verified": 188365449,
+    "all_hashes_match": true
+  }
+}

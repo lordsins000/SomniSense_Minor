@@ -161,11 +161,15 @@ class P2QcStage2QualificationTest {
         DbContextHolder.runWithContextVoid(
                 DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "p2qc_s2_admin",
                         Set.of("ROLE_system_admin"), "somnisense-local-dev", "p2qc_s2_admin"),
+                () -> tx.executeWithoutResult(s -> jdbcTemplate.update(
+                        "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES (?, ?, ?, 'ACTIVE')",
+                        tenantId, "s2-" + tenantId.toString().substring(0, 8), "P2QC Stage 2 Tenant"
+                ))
+        );
+        DbContextHolder.runWithContextVoid(
+                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "p2qc_s2_res",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "p2qc_s2_res"),
                 () -> tx.executeWithoutResult(s -> {
-                    jdbcTemplate.update(
-                            "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES (?, ?, ?, 'ACTIVE')",
-                            tenantId, "s2-" + tenantId.toString().substring(0, 8), "P2QC Stage 2 Tenant"
-                    );
                     jdbcTemplate.update(
                             "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, ?, 'MESA', ?)",
                             patientId, pseudonym, tenantId

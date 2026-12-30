@@ -247,14 +247,18 @@ class M5Stage3CGpuLeaseIntegrationTest {
         UUID runId = UUID.randomUUID();
 
         TransactionTemplate tx = new TransactionTemplate(txManager);
-        String[] modelInfo = DbContextHolder.runWithContext(
+        DbContextHolder.runWithContextVoid(
                 DbExecutionContext.authenticatedUser(isolatedTenant, ADMIN_USER_ID, "m5_3c_admin",
                         Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3c_admin"),
+                () -> tx.executeWithoutResult(s -> jdbcTemplate.update(
+                        "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES (?, ?, ?, 'ACTIVE')",
+                        isolatedTenant, "slug-" + isolatedTenant.toString().substring(0, 8), "Stage 3C E2E Tenant"
+                ))
+        );
+        String[] modelInfo = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(isolatedTenant, ADMIN_USER_ID, "m5_3c_res",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3c_res"),
                 () -> tx.execute(s -> {
-                    jdbcTemplate.update(
-                            "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES (?, ?, ?, 'ACTIVE')",
-                            isolatedTenant, "slug-" + isolatedTenant.toString().substring(0, 8), "Stage 3C E2E Tenant"
-                    );
                     jdbcTemplate.update(
                             "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, 'ADV_CE_30001', 'APSAA_V2', ?)",
                             patientId, isolatedTenant
@@ -724,14 +728,18 @@ class M5Stage3CGpuLeaseIntegrationTest {
     private String[] seedQueuedRun(UUID tenantId, UUID sessionId, UUID runId, String pseudonym, int maxAttempts) {
         UUID patientId = UUID.randomUUID();
         TransactionTemplate tx = new TransactionTemplate(txManager);
-        return DbContextHolder.runWithContext(
+        DbContextHolder.runWithContextVoid(
                 DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "m5_3c_admin",
                         Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3c_admin"),
+                () -> tx.executeWithoutResult(s -> jdbcTemplate.update(
+                        "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES (?, ?, ?, 'ACTIVE') ON CONFLICT DO NOTHING",
+                        tenantId, "slug-" + tenantId.toString().substring(0, 8), "Stage 3C Test Tenant"
+                ))
+        );
+        return DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "m5_3c_res",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3c_res"),
                 () -> tx.execute(s -> {
-                    jdbcTemplate.update(
-                            "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES (?, ?, ?, 'ACTIVE') ON CONFLICT DO NOTHING",
-                            tenantId, "slug-" + tenantId.toString().substring(0, 8), "Stage 3C Test Tenant"
-                    );
                     jdbcTemplate.update(
                             "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, ?, 'APSAA_V2', ?)",
                             patientId, pseudonym, tenantId

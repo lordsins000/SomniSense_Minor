@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ChevronRight, Menu, Moon, Sun } from 'lucide-react';
+import { NotificationBellMenu } from '@/components/clinical/NotificationBellMenu';
 import { SessionStatusControl } from '@/components/auth';
 import { IconButton } from '@/components/ui';
 
@@ -34,7 +35,7 @@ function useWideHeaderControls() {
 export function TopHeader({ pageTitle, sectionLabel, onOpenMobileNav, theme, onToggleTheme }: TopHeaderProps) {
   const isWide = useWideHeaderControls();
   return (
-    <header className="sticky top-0 z-30 flex w-full min-w-0 min-h-[var(--topbar-height)] items-center justify-between gap-2 border-b border-border bg-panel px-3 py-2.5 sm:gap-4 sm:px-6">
+    <header className="sticky top-0 z-30 flex min-h-[var(--topbar-height)] w-full min-w-0 items-center justify-between gap-2 border-b border-border bg-panel/95 px-3 py-2 backdrop-blur-sm sm:gap-4 sm:px-6">
       <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
         <div className="lg:hidden">
           <IconButton
@@ -46,16 +47,12 @@ export function TopHeader({ pageTitle, sectionLabel, onOpenMobileNav, theme, onT
         </div>
 
         <nav aria-label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden">
-          <ol className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
-            <li className="font-medium text-ink-secondary">SOMNISENSE ADVANCED</li>
-            <li aria-hidden="true">
+          <ol className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-ink-muted">
+            <li className="hidden font-medium text-ink-secondary sm:inline">{sectionLabel}</li>
+            <li aria-hidden="true" className="hidden sm:inline">
               <ChevronRight className="size-3.5" />
             </li>
-            <li>{sectionLabel}</li>
-            <li aria-hidden="true">
-              <ChevronRight className="size-3.5" />
-            </li>
-            <li aria-current="page" className="truncate font-semibold text-ink">
+            <li aria-current="page" className="truncate text-sm font-semibold text-ink">
               {pageTitle}
             </li>
           </ol>
@@ -64,12 +61,24 @@ export function TopHeader({ pageTitle, sectionLabel, onOpenMobileNav, theme, onT
 
       {isWide ? (
         <div role="group" aria-label="Appearance and account controls" className="flex shrink-0 items-center gap-2">
-          <IconButton aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`} icon={theme === 'light' ? <Moon className="size-4" /> : <Sun className="size-4" />} variant="ghost" onClick={onToggleTheme} />
+          <NotificationBellMenu />
+          <IconButton
+            aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
+            icon={theme === 'light' ? <Moon className="size-4" /> : <Sun className="size-4" />}
+            variant="ghost"
+            onClick={onToggleTheme}
+          />
           <SessionStatusControl />
         </div>
       ) : (
         <div role="group" aria-label="Compact appearance and account controls" className="flex shrink-0 items-center gap-1">
-          <IconButton aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`} icon={theme === 'light' ? <Moon className="size-4" /> : <Sun className="size-4" />} variant="ghost" onClick={onToggleTheme} />
+          <NotificationBellMenu />
+          <IconButton
+            aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
+            icon={theme === 'light' ? <Moon className="size-4" /> : <Sun className="size-4" />}
+            variant="ghost"
+            onClick={onToggleTheme}
+          />
           <SessionStatusControl compact />
         </div>
       )}

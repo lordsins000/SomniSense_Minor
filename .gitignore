@@ -22,7 +22,7 @@ __pycache__/
 *token*
 *.dua
 
-# Raw & derived biomedical datasets (must live on I:\SOMNISENSE_ADVANCED_DATA\)
+# Raw & derived biomedical datasets (kept local and excluded from Git)
 /data/
 /datasets/
 /raw/
@@ -84,3 +84,7 @@ backend/target/
 *.bak
 pgdata/
 keycloak_data/
+
+# Local preservation backups and staging directories (never publish)
+/_preservation_backup/
+/_transfer_staging/

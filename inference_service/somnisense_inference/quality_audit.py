@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import math
+import re
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -35,6 +36,23 @@ from somnisense_inference.security import InternalSecurityError, resolve_contain
 
 MAX_CSV_ROWS = 500_000
 _MISSING_CSV_TOKENS = frozenset({"", "nan", "-", "na", "null", "none"})
+_NUMERIC_HEADER_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+
+
+def _looks_numeric_header(token: str) -> bool:
+    return bool(_NUMERIC_HEADER_RE.match(token))
+
+
+def _parse_finite_csv_float(token: str, label: str) -> float:
+    if "_" in token:
+        raise InternalSecurityError(400, "INVALID_CSV_FORMAT", f"Invalid numeric {label}.")
+    try:
+        val = float(token)
+    except ValueError as exc:
+        raise InternalSecurityError(400, "INVALID_CSV_FORMAT", f"Invalid numeric {label}.") from exc
+    if not math.isfinite(val):
+        raise InternalSecurityError(400, "INVALID_CSV_FORMAT", f"Non-finite value prohibited in {label}.")
+    return val
 
 RULE_PROFILE_KWARGS: dict[str, dict[str, Optional[float]]] = {
     "R0_Phase6A_Rail01": {
@@ -174,21 +192,26 @@ def read_spo2_csv_series(csv_path: Path, max_bytes: int) -> tuple[np.ndarray, np
     valid_flags: list[bool] = []
     prev_t = -math.inf
     try:
-        with open(csv_path, "r", encoding="utf-8", newline="") as fh:
-            reader = csv.reader(fh)
+        with open(csv_path, "r", encoding="utf-8-sig", newline="") as fh:
+            reader = csv.reader(fh, strict=True)
             header = next(reader, None)
             if header is None or len(header) < 2:
                 raise InternalSecurityError(400, "INVALID_CSV_FORMAT", "SpO2 CSV missing required columns.")
             n_cols = len(header)
+            if any(not c.strip() for c in header):
+                raise InternalSecurityError(
+                    400, "INVALID_CSV_FORMAT", "SpO2 CSV header must not contain empty column names."
+                )
+            if _looks_numeric_header(header[0].strip()):
+                raise InternalSecurityError(
+                    400, "INVALID_CSV_FORMAT", "SpO2 CSV appears to be missing a non-numeric header row."
+                )
             for row in reader:
                 if not row or all(not c.strip() for c in row):
                     continue
                 if len(row) != n_cols:
                     raise InternalSecurityError(400, "INVALID_CSV_FORMAT", "SpO2 CSV column count mismatch.")
-                try:
-                    t_rel = float(row[0].strip())
-                except ValueError as exc:
-                    raise InternalSecurityError(400, "INVALID_CSV_FORMAT", "Invalid numeric SpO2 timestamp.") from exc
+                t_rel = _parse_finite_csv_float(row[0].strip(), "SpO2 timestamp")
                 if not math.isfinite(t_rel) or t_rel < 0.0 or t_rel <= prev_t:
                     raise InternalSecurityError(
                         400,
@@ -215,15 +238,19 @@ def read_spo2_csv_series(csv_path: Path, max_bytes: int) -> tuple[np.ndarray, np
                     s_vals.append(float("nan"))
                     valid_flags.append(False)
                 else:
-                    try:
-                        val = float(tok)
-                    except ValueError as exc:
-                        raise InternalSecurityError(400, "INVALID_CSV_FORMAT", "Invalid numeric SpO2 value.") from exc
-                    if math.isinf(val):
-                        raise InternalSecurityError(400, "INVALID_CSV_FORMAT", "Infinite values prohibited in SpO2 CSV.")
-                    is_fin = math.isfinite(val)
-                    s_vals.append(val if is_fin else float("nan"))
-                    valid_flags.append(is_fin)
+                    val = _parse_finite_csv_float(tok, "SpO2 value")
+                    if val < 0.0 or val > 100.0:
+                        raise InternalSecurityError(
+                            400, "INVALID_CSV_FORMAT", "SpO2 values must be within [0, 100]%."
+                        )
+                    s_vals.append(val)
+                    valid_flags.append(True)
+
+                for c_idx in range(2, n_cols):
+                    extra_tok = row[c_idx].strip()
+                    if extra_tok.lower() in _MISSING_CSV_TOKENS:
+                        continue
+                    _parse_finite_csv_float(extra_tok, "extra SpO2 CSV column")
     except (UnicodeDecodeError, csv.Error) as exc:
         raise InternalSecurityError(400, "INVALID_CSV_FORMAT", "Malformed UTF-8/CSV content in SpO2 file.") from exc
 

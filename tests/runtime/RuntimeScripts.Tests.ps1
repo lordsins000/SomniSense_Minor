@@ -57,10 +57,10 @@ Describe "R7 Runtime Controls Contract and Safety Tests" {
         }
     }
 
-    It "verifies real frozen bundle manifest when I:\SOMNISENSE_ADVANCED_DATA\runtime_bundles exists" {
-        $bundlesRoot = "I:\SOMNISENSE_ADVANCED_DATA\runtime_bundles"
+    It "verifies real frozen bundle manifest under project-local data\runtime_bundles" {
+        $bundlesRoot = Join-Path $repoRoot "data\runtime_bundles"
         if (Test-Path -LiteralPath $bundlesRoot) {
-            $res = Test-ModelBundleIntegrity -BundlesRoot $bundlesRoot -BundleId "P6B_Hardened6B_DualPath_PlattCal_v1" -SkipArtifactHashes
+            $res = Test-ModelBundleIntegrity -BundlesRoot $bundlesRoot -BundleId "P6B_Hardened6B_DualPath_PlattCal_v1"
             $res.Verified | Should Be $true
             $res.ArtifactCount | Should Be 27
         }

@@ -180,6 +180,22 @@ export function PatientSummarySection({
         </Card>
       );
     }
+    if (error.code === 'LEGACY_PATIENT_SUMMARY_DISABLED') {
+      return (
+        <Card>
+          <CardHeader>
+            <CardTitle>Your recording summaries</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <EmptyState
+              icon={<FileText className="size-8" aria-hidden="true" />}
+              title="Legacy AI summaries are disabled"
+              description="Unapproved AI analysis summaries are disabled. Please open the My reports tab to view clinician-approved and explicitly released reports."
+            />
+          </CardContent>
+        </Card>
+      );
+    }
     return (
       <Card>
         <CardHeader>

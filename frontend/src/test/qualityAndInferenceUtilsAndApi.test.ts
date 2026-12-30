@@ -8,6 +8,7 @@ import type {
   SessionResponse,
   StreamAssetResponse,
 } from '@/types/api';
+import type { StudyAssetVersionResponse } from '@/types/api/p2';
 import {
   ApiClient,
   ApiClientError,
@@ -157,6 +158,42 @@ function makeRun(overrides: Partial<PredictionRunResponse> = {}): PredictionRunR
   };
 }
 
+function makeAssetVersion(
+  overrides: Partial<StudyAssetVersionResponse> = {},
+): StudyAssetVersionResponse {
+  return {
+    assetVersionId: '66666666-6666-6666-6666-666666666666',
+    sessionId: SESSION_ID,
+    streamKind: 'RAW_AUDIO_WAV',
+    logicalChannelKey: 'RAW_AUDIO_WAV',
+    versionNumber: 1,
+    assetRole: 'ORIGINAL',
+    sourceAssetVersionId: null,
+    supersedesVersionId: null,
+    transformationProvenance: {},
+    originalFilename: 'study_audio.wav',
+    sha256Hex: 'a'.repeat(64),
+    byteSize: 320_000,
+    detectedFormat: 'WAV_PCM16',
+    detectionConfidence: 'HIGH',
+    detectionEvidence: {},
+    mappingStatus: 'AUTO_MAPPED',
+    sampleRateHz: 4000,
+    durationSeconds: 40,
+    audioChannels: 1,
+    recordingCoverageStartS: 0,
+    recordingCoverageEndS: 40,
+    clockTimezone: null,
+    clockUncertaintyNote: null,
+    validationStatus: 'PASS',
+    validationFindings: [],
+    uploadedBySubject: 'researcher.alpha',
+    createdAt: '2026-12-06T10:01:00Z',
+    isCurrent: true,
+    ...overrides,
+  };
+}
+
 describe('qualityDomain helpers', () => {
   it('evaluates quality eligibility accurately across owner, lifecycle, finalization, sync, duration, and assets', () => {
     const ok = evaluateQualityEligibility(makeSession(), makeAuth());
@@ -197,6 +234,71 @@ describe('qualityDomain helpers', () => {
     );
     expect(nonOwner.canModify).toBe(false);
     expect(nonOwner.canRunQualityCheck).toBe(false);
+  });
+
+  it('uses authoritative study_asset_versions over empty legacy session.streams for QC and inference', () => {
+    const v2OnlySession = makeSession({ streams: [] });
+    const wavV1 = makeAssetVersion({ streamKind: 'RAW_AUDIO_WAV', versionNumber: 1 });
+    const spo2V1 = makeAssetVersion({
+      assetVersionId: '77777777-7777-7777-7777-777777777777',
+      streamKind: 'SPO2_1HZ_CSV',
+      logicalChannelKey: 'SPO2_1HZ_CSV',
+      originalFilename: 'study_spo2.csv',
+      detectedFormat: 'CSV',
+      sampleRateHz: 1,
+      mappingStatus: 'USER_CONFIRMED',
+      validationStatus: 'WARNING',
+    });
+
+    // Without assetVersions, empty legacy streams stays blocked (back-compat).
+    expect(evaluateQualityEligibility(v2OnlySession, makeAuth()).sessionEligible).toBe(false);
+
+    // With valid current versioned assets, both QC and inference are eligible.
+    const qcEligible = evaluateQualityEligibility(v2OnlySession, makeAuth(), [wavV1, spo2V1]);
+    expect(qcEligible.sessionEligible).toBe(true);
+    expect(qcEligible.canRunQualityCheck).toBe(true);
+    expect(qcEligible.blockingReason).toBeNull();
+
+    const infEligible = evaluateInferenceEligibility(
+      v2OnlySession,
+      makeAuth(),
+      [makeQc()],
+      [makeModel()],
+      [],
+      [wavV1, spo2V1],
+    );
+    expect(infEligible.canInitiateInference).toBe(true);
+
+    // Inference strictly requires BOTH WAV and SpO2 on study_asset_versions (AuthoritativeAssetResolver parity).
+    const infSingleModalityBlocked = evaluateInferenceEligibility(
+      v2OnlySession,
+      makeAuth(),
+      [makeQc()],
+      [makeModel()],
+      [],
+      [wavV1],
+    );
+    expect(infSingleModalityBlocked.canInitiateInference).toBe(false);
+    expect(infSingleModalityBlocked.blockingReason).toContain('Both mapped RAW_AUDIO_WAV and SPO2_1HZ_CSV');
+
+    // Never fall back to legacy streams once any study_asset_versions row exists.
+    const legacyFallbackBlocked = evaluateQualityEligibility(makeSession(), makeAuth(), [
+      makeAssetVersion({ streamKind: 'HR_1HZ_CSV', logicalChannelKey: 'HR_1HZ_CSV' }),
+    ]);
+    expect(legacyFallbackBlocked.sessionEligible).toBe(false);
+    expect(legacyFallbackBlocked.blockingReason).toContain('mapped RAW_AUDIO_WAV or SPO2_1HZ_CSV');
+
+    // Unmapped (NEEDS_MAPPING) and ERROR assets block eligibility.
+    const unmapped = evaluateQualityEligibility(v2OnlySession, makeAuth(), [
+      makeAssetVersion({ mappingStatus: 'NEEDS_MAPPING', streamKind: null }),
+    ]);
+    expect(unmapped.sessionEligible).toBe(false);
+
+    const errored = evaluateQualityEligibility(v2OnlySession, makeAuth(), [
+      makeAssetVersion({ validationStatus: 'ERROR' }),
+    ]);
+    expect(errored.sessionEligible).toBe(false);
+    expect(errored.blockingReason).toContain('failed validation (ERROR)');
   });
 
   it('parses phase6b_qc_24_v1 feature quantiles cleanly and rejects malformed/NaN entries', () => {

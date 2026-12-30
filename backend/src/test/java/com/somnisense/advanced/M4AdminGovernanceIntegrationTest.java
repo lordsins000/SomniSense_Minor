@@ -179,19 +179,23 @@ class M4AdminGovernanceIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
 
-        // Admin with X-Tenant-ID = tenantA sees strictly tenantA's assignment
+        // Admin with X-Tenant-ID = tenantA sees strictly tenantA's assignment with patientPseudonym minimized (null)
         mockMvc.perform(get("/api/v1/admin/assignments")
                         .header("Authorization", "Bearer " + adminJwt)
                         .header("X-Tenant-ID", tenantA.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].sessionId").value(sessionA.toString()))
-                .andExpect(jsonPath("$[0].patientPseudonym").value("ADV_SIM_4101"))
+                .andExpect(jsonPath("$[0].patientPseudonym").isEmpty())
                 .andExpect(jsonPath("$[0].reviewerSubject").value("m4_reviewer"));
 
-        // Admin revokes tenantA delegation cleanly and verifies tenantB stays untouched
+        // P1.3 least privilege: admin cannot mutate clinical reviewer assignments (403); owning researcher revokes cleanly (204)
         mockMvc.perform(delete("/api/v1/sessions/" + sessionA + "/assignments/m4_reviewer")
                         .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", tenantA.toString()))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(delete("/api/v1/sessions/" + sessionA + "/assignments/m4_reviewer")
+                        .header("Authorization", "Bearer " + researcherJwt)
                         .header("X-Tenant-ID", tenantA.toString()))
                 .andExpect(status().isNoContent());
 

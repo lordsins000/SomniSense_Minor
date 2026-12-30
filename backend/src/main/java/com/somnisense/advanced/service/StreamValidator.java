@@ -188,17 +188,20 @@ public class StreamValidator {
             if (header == null || header.isBlank()) {
                 throw new ApiExceptions.InvalidStreamException("CSV stream has empty header.");
             }
+            if (header.charAt(0) == '\uFEFF') {
+                header = header.substring(1);
+            }
             String[] cols = header.trim().split(",", -1);
             if (cols.length < 2) {
                 throw new ApiExceptions.InvalidStreamException("CSV stream must include timestamp and measurement columns.");
             }
             if (strictFinalizationMode) {
                 for (String col : cols) {
-                    if (col.trim().isEmpty()) {
+                    if (unquoteCsvCell(col).isEmpty()) {
                         throw new ApiExceptions.InvalidStreamException("CSV header must not contain empty column names.");
                     }
                 }
-                if (looksNumeric(cols[0].trim())) {
+                if (looksNumeric(unquoteCsvCell(cols[0]))) {
                     throw new ApiExceptions.InvalidStreamException("CSV stream appears to be missing a non-numeric header row.");
                 }
             }
@@ -216,7 +219,7 @@ public class StreamValidator {
                 }
                 double tRel;
                 try {
-                    tRel = Double.parseDouble(parts[0].trim());
+                    tRel = Double.parseDouble(unquoteCsvCell(parts[0]));
                 } catch (NumberFormatException ex) {
                     throw new ApiExceptions.InvalidStreamException("Invalid numeric timestamp in CSV row " + (rowCount + 1));
                 }
@@ -232,7 +235,7 @@ public class StreamValidator {
                 prevTRel = tRel;
                 int checkCols = strictFinalizationMode ? parts.length : 2;
                 for (int c = 1; c < checkCols; c++) {
-                    String valTok = parts[c].trim();
+                    String valTok = unquoteCsvCell(parts[c]);
                     if (!MISSING_CSV_TOKENS.contains(valTok.toLowerCase(Locale.ROOT))) {
                         double v;
                         try {
@@ -242,6 +245,9 @@ public class StreamValidator {
                         }
                         if (!Double.isFinite(v)) {
                             throw new ApiExceptions.InvalidStreamException("Non-finite values prohibited in " + kind);
+                        }
+                        if (strictFinalizationMode && c == 1 && (v < 0.0 || v > 100.0)) {
+                            throw new ApiExceptions.InvalidStreamException("SpO2 values must be within [0, 100]%.");
                         }
                     }
                 }
@@ -259,6 +265,14 @@ public class StreamValidator {
         } catch (IOException ex) {
             throw new ApiExceptions.InvalidStreamException("Malformed UTF-8 CSV stream.");
         }
+    }
+
+    private static String unquoteCsvCell(String raw) {
+        String s = raw.trim();
+        if (s.length() >= 2 && s.charAt(0) == '"' && s.charAt(s.length() - 1) == '"') {
+            return s.substring(1, s.length() - 1).trim();
+        }
+        return s;
     }
 
     private static boolean looksNumeric(String token) {

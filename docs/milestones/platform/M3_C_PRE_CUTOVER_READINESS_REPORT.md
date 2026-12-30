@@ -1,0 +1,88 @@
+# SOMNISENSE ADVANCED — M3-C Pre-Cutover Readiness Report
+
+- **Gate:** `M3-C Pre-Cutover Readiness Gate` (**READ-ONLY**)
+- **Date:** `2026-12-10`
+- **Source Baseline:** [`M3_C_I3_SPRING_BOOT_RLS_INTEGRATION_REPORT.md`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/docs/milestones/platform/M3_C_I3_SPRING_BOOT_RLS_INTEGRATION_REPORT.md)
+- **Strict Boundary Compliance:** Read-only inspection only. Flyway was **not** executed, canonical `somnisense_advanced` (`:5434`) was **not** modified, no services were started/stopped, no source/migration/frozen files were edited, and no Git commands were run.
+- **Recommendation:** **`GO` (Zero Security or Product Regressions; Conditional on 3 Mandatory Maintenance-Window Preflight Gates in Section 5)**
+
+---
+
+## 1. Classification of All 15 Failures/Errors from the Full `V12` Maven Run
+
+In [`M3_C_I3_SPRING_BOOT_RLS_INTEGRATION_REPORT.md`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/docs/milestones/platform/M3_C_I3_SPRING_BOOT_RLS_INTEGRATION_REPORT.md) Section 3.2, the full 46-test Maven run against disposable PostgreSQL 19 (`V1`–`V12`) recorded **31 passed, 6 failures, 9 errors, 0 skipped**. Inspection of every surefire report in `backend/target/surefire-reports/` and the exact test source lines proves **all 15 non-passing cases are test-harness-only incompatibilities** (`11` un-bound direct test-thread JDBC/JPA queries without `DbContextHolder` + `2` `@BeforeEach` un-bound lookup / `V10` revoked `model_versions` inserts + `1` pre-D2 `system_admin` query without `X-Tenant-ID` + `1` inline `M3B` SQL copy under `FORCE RLS` = **`15` total**) with **0 product regressions**:
+
+| # | Test Class & Method | Source Line | Observed Exception / Status | Root Cause & Proof (Test-Harness-Only vs. Product Regression) |
+|---:|---|---|---|---|
+| 1 | `M1AApplicationIntegrationTest.databaseAppRolePrivilegesAndAuditImmutabilityEnforced` | `:225` | `AssertionError`: expected SQLState in `["23514", "23503"]`, got `"42501"` | **Test-harness-only.** Raw `DriverManager` connection as `somnisense_app` (`:170–225`) executes `INSERT INTO patients ...` without setting transaction-local RLS GUCs; `V12` `FORCE RLS` rejects the row (`42501`) before `CHECK`/`FK` evaluation. |
+| 2 | `M1B2InferenceIntegrationTest.fullEndToEndQualityRunEventsTimelineAndBolaProtection` | `:304` | `JpaSystemException`: `permission denied for table model_versions` | **Test-harness-only.** `@BeforeEach ensureActiveModel()` (`:301–314`) runs `modelVersionRepository.findByModelTag(...)` on an un-bound test thread (no `DbContextHolder` GUC), receives `Optional.empty()` under `V12` `FORCE RLS`, then calls `modelVersionRepository.save(...)` as `somnisense_app`, hitting `V10` (`:192`) `REVOKE INSERT, UPDATE ON model_versions`. |
+| 3 | `M1B2InferenceIntegrationTest.abstainedFullFailureConcurrencyConflictOrphanRecoveryAndSyncRejection` | `:304` | `JpaSystemException`: `permission denied for table model_versions` | **Test-harness-only.** Same `@BeforeEach ensureActiveModel()` (`:301–314`) un-bound test-thread lookup + revoked `model_versions` insert. |
+| 4 | `M1C3SimulatorIntegrationTest.endToEndFinalizationAndRealCrossServiceSimulatorPlaybackLifecycle` | `:247 -> :458` | `AssertionError`: Expected DB trigger to reject `duration_seconds` update | **Test-harness-only.** `assertDatabaseTriggersEnforceImmutability()` (`:450–458`) runs raw JDBC `UPDATE recording_sessions ...` as `somnisense_app` without GUC context; `V12` `USING` filters out `0` rows silently so the `BEFORE UPDATE` trigger is never invoked. |
+| 5 | `M1C3SimulatorIntegrationTest.simulatorRestartAndRollbackWhenUpstreamFails` | `:425` | `NoSuchElementException`: No value present | **Test-harness-only.** Test thread calls `sessionRepository.findById(...)` (`:425`) directly without `DbContextHolder` GUC context, returning empty under `FORCE RLS`. |
+| 6 | `M1C4EndToEndWorkflowIntegrationTest.robustnessSecurityMatrixAudioOnlyRealProvenanceBolaAndV8Constraints` | `:542` | `AssertionError`: expected `<200>` but was `<404>` | **Test-harness-only (pre-D2 assertion).** `system_admin` (`:542`) requests `/api/v1/sessions/{id}/quality` without `X-Tenant-ID` and with no tenant membership. Under approved Decision **D2**, `system_admin` has `tenantId = null` on clinical routes unless `X-Tenant-ID` is provided (`0` rows -> `404`). |
+| 7 | `M1C4EndToEndWorkflowIntegrationTest.qualityAndInferenceServiceUnavailableFailsCleanlyWithoutFabricatedResults` | `:465` | `NoSuchElementException`: No value present | **Test-harness-only.** Test thread calls `runRepository.findById(...)` (`:465`) directly without `DbContextHolder` GUC context. |
+| 8 | `M1C5HardeningIntegrationTest.preAllocationAudioSafetyGuardsV9LineageImmutabilityAndAuditSymmetry` | `:326` | `AssertionError`: Expecting any elements of `[]` to match predicate | **Test-harness-only.** Test thread calls `auditLogRepository.findAll()` (`:326`) directly without `ROLE_system_admin` `DbContextHolder` GUC context; `V12` `audit_logs_select` returns `[]`. |
+| 9 | `M3AIdentityTenantLifecycleIntegrationTest.lifecycleFilterLocalJitMultiRoleAndGovernanceRulesWorkEndToEnd` | `:168` | `NoSuchElementException`: No value present | **Test-harness-only.** Test thread calls `userRepository.findByOidcIssuerAndOidcSubject(...)` (`:167–168`) without `DbContextHolder` GUC context (`ROLE_auth_resolver`/`ROLE_system_admin`). |
+| 10 | `M3AIdentityTenantLifecycleIntegrationTest.tenantSessionMappingPseudonymConflictReviewerValidationAndSyntheticPatientGuardWork` | `:290` | `NoSuchElementException`: No value present | **Test-harness-only.** Same direct test-thread `userRepository.findByOidcIssuerAndOidcSubject(...)` (`:290`) without `DbContextHolder` GUC context. |
+| 11 | `M3AIdentityTenantLifecycleIntegrationTest.remediatedSecurityGuardsEnforceFailClosedTenantAdminAndAuditRules` | `:415` | `NoSuchElementException`: No value present | **Test-harness-only.** Same direct test-thread `userRepository.findByOidcIssuerAndOidcSubject(...)` (`:414–415`) without `DbContextHolder` GUC context. |
+| 12 | `M3AIdentityTenantLifecycleIntegrationTest.concurrentMutualAdminSuspensionNeverLeavesZeroActiveAdmins` | `:531` | `NoSuchElementException`: No value present | **Test-harness-only.** Same direct test-thread `userRepository.findByOidcIssuerAndOidcSubject(...)` (`:530–531`) without `DbContextHolder` GUC context. |
+| 13 | `M3BOidcBffSecurityIntegrationTest.fullOidcLoginFlowEnforcesPkceS256StateNonceIgnoresJwtRolesAndSupportsCsrfAndLogout` | `:300` | `AssertionFailedError`: expected `1`, but was `0` | **Test-harness-only.** Test thread executes `jdbcTemplate.queryForObject("SELECT count(*) FROM oidc_provider_sessions ...", ...)` (`:297–300`) without `ROLE_bff_session_store` GUC context; `V12` **D1 Option A** hides BFF rows from non-`ROLE_bff_session_store` queries. |
+| 14 | `M3BOidcBffSecurityIntegrationTest.persistentBackChannelLogoutSupportsSidSpecificAndSubWideInvalidationAcrossRestarts` | `:495` | `AssertionFailedError`: expected `1`, but was `0` | **Test-harness-only.** Same direct test-thread `jdbcTemplate` query on `oidc_provider_sessions` (`:493–495`) without `ROLE_bff_session_store` GUC context. |
+| 15 | `M3BOidcBffSecurityIntegrationTest.offlineFirstAdminBootstrapSqlRejectsAppRoleAndDuplicateAdminAndCommitsAuthorizedBootstrap` | `:574 -> :699` | `PSQLException`: RLS policy violation on table `"users"` | **Test-harness-only.** `runBootstrapAsRole("somnisense_migrator", ...)` executes an inline PL/pgSQL string (`:699–715+`) rather than [`infra/postgres/admin/bootstrap_first_system_admin.sql`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/infra/postgres/admin/bootstrap_first_system_admin.sql). The real operational script was updated in M3-C-I3 (`:33–36`) to bind `ROLE_system_admin` strictly after rejecting `somnisense_app`. |
+
+*Note:* Every corresponding application workflow (authenticated `/api/v1/models`, `/api/v1/audit-logs`, session creation, inference worker + `predicted_event_intervals`, reviewer assignment, D1 Option A BFF + revocation, D2 `system_admin` tenant gating, and pool-size-1 reuse/eviction) is verified end-to-end with `V12` in [`M3CPoolSizeOneRlsIntegrationTest.java`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/backend/src/test/java/com/somnisense/advanced/M3CPoolSizeOneRlsIntegrationTest.java) (`1/1`) and [`M3CRlsSpringIntegrationTest.java`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/backend/src/test/java/com/somnisense/advanced/M3CRlsSpringIntegrationTest.java) (`3/3`).
+
+---
+
+## 2. Review & Disposition of All 3 Low Security-Auditor Notes
+
+1. **Low #1 — Local-Dev JWT Forged `X-Tenant-ID` on Role-Gated List Endpoints (`IdentityLifecycleService.java:523–529`, `AccountLifecycleFilter.java:88–90`, `SessionService.java:172–188`):**
+   - **Verification:** Confirmed in `IdentityLifecycleService.java` lines `523–529` that `buildActiveLifecycleDecision` refreshes `Authentication` authorities only when `isOidcPrincipal || !LOCAL_DEV_ISSUER.equals(actor.issuer())`. For local-dev HMAC JWTs (`local` profile only; fail-closed blocked outside `local` by `SecurityConfig`), a forged `X-Tenant-ID` yields empty `projectedRoleTokens` in `DbExecutionContext` while retaining JWT authorities on `Authentication`, so `@PreAuthorize` passes and `auditService.record(...)` hits `42501` -> HTTP `500` instead of `403`. Zero cross-tenant data leaks.
+   - **Disposition:** **ACCEPTED FOR M3-C CUTOVER (Local-Dev Only; Non-Blocking).** Production/OIDC principals always refresh `Authentication` authorities from PostgreSQL (`lines 523–528`). Optional post-M3-C cleanup: refresh `Authentication` authorities unconditionally or deny empty `projectedRoleTokens` on tenant-scoped routes.
+2. **Low #2 — `AuditService.resolveAuditContext` / `DbExecutionContext.withActorRolesIfBlank` Null-Subject Edge Case (`AuditService.java:74–86`, `DbExecutionContext.java:119–125`):**
+   - **Verification:** Confirmed `DbExecutionContext.withActorRolesIfBlank` (line `120`) returns `this` unchanged when `actorRoles != null`, even if `actorSubject == null`. However, every `DbExecutionContext` factory sets non-null `actorSubject` whenever `actorRoles` is non-null, and `IdentityLifecycleService.evaluateRequestLifecycle` rejects blank subjects (`INVALID_SUBJECT`) before context creation.
+   - **Disposition:** **ACCEPTED FOR M3-C CUTOVER (Defensive Hardening Backlog).** No current execution path can produce `actorRoles != null` with `actorSubject == null`. Optional post-M3-C defense-in-depth: normalize null `actorSubject` to `"anonymous"` inside `resolveAuditContext` even when `actorRoles != null`.
+3. **Low #3 — `M3_C_I3` Report Section 3.2 `model_versions` Attribution Nuance:**
+   - **Verification:** Confirmed [`M3_C_I3_SPRING_BOOT_RLS_INTEGRATION_REPORT.md`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/docs/milestones/platform/M3_C_I3_SPRING_BOOT_RLS_INTEGRATION_REPORT.md) line `84` was already updated during `M3-C-I3` to state both `V10` table-level `REVOKE INSERT, UPDATE ON model_versions FROM somnisense_app` and `V12` `SELECT`-only RLS policy.
+   - **Disposition:** **CLOSED / RESOLVED.**
+
+---
+
+## 3. Database Role & Credential Separation Verification
+
+- **Non-Superuser & Zero `BYPASSRLS` on `somnisense_app`:**
+  - [`infra/postgres/init/01_init_roles.sh`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/infra/postgres/init/01_init_roles.sh) (lines `12–24`) creates both `somnisense_migrator` and `somnisense_app` with `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT` (no `SUPERUSER`, no `BYPASSRLS`).
+  - [`M3_C_I1_BACKUP_RESTORE_REPORT.md`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/docs/milestones/platform/M3_C_I1_BACKUP_RESTORE_REPORT.md) (line `15`) directly verified `pg_roles` on `somnisense-advanced-postgres`: `somnisense_app` and `somnisense_migrator` both have `rolsuper=false, rolbypassrls=false`.
+  - *Live container check note:* During this read-only gate, `docker exec somnisense-advanced-postgres` returned daemon-not-running (`npipe:////./pipe/dockerDesktopLinuxEngine` unavailable) and services were not started per strict read-only constraint. Re-run `SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname IN ('somnisense_app', 'somnisense_migrator');` at the start of the cutover maintenance window once PostgreSQL is started.
+- **Migrator Credential Separation:**
+  - [`application.yml`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/backend/src/main/resources/application.yml) configures `spring.datasource.username=${SOMNISENSE_APP_USER:somnisense_app}` (lines `8–9`) and `spring.flyway.user=${SOMNISENSE_MIGRATOR_USER:somnisense_migrator}` (lines `20–21`).
+  - **Mandatory Operational Control:** Because [`application-local.yml`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/backend/src/main/resources/application-local.yml) imports `.env` / `../.env` if present, `SOMNISENSE_MIGRATOR_PASSWORD` **must not** be retained in ordinary Spring Boot runtime `.env` or process environments after cutover. Supply `somnisense_migrator` credentials transiently **only** during controlled Flyway migrations and offline DBA execution of [`infra/postgres/admin/bootstrap_first_system_admin.sql`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/infra/postgres/admin/bootstrap_first_system_admin.sql), and disable runtime Flyway (`SPRING_FLYWAY_ENABLED=false`) on ordinary application starts once `V12` is applied.
+
+---
+
+## 4. `V12` Rollback Procedure & Independent Physical Storage Requirement
+
+- **Irreversibility Assessment:** `V12` enables and forces RLS (`ENABLE` + `FORCE ROW LEVEL SECURITY`) across `21` tables, installs `6` helper functions, `2` `SECURITY DEFINER` predicates, `3` triggers, and revokes `INSERT` on mapping tables from `somnisense_app`. In-place down-migration is **not** supported (`Flyway` community edition + stateful `FORCE RLS` / revocations).
+- **Storage Topology Gap Identified:** Existing pre-M3-C backups in [`M3_C_I1_BACKUP_RESTORE_REPORT.md`](file:///C:/Users/LORD/Downloads/Advanced_Minor/SOMNISENSE_ADVANCED/docs/milestones/platform/M3_C_I1_BACKUP_RESTORE_REPORT.md) reside at `I:\SOMNISENSE_ADVANCED_DATA\backups\`. In this sandboxed read-only check, `Get-Partition` / `Get-PhysicalDisk` failed (`Access to a CIM resource was not available to the client`), so **`I:` cannot be assumed to be a physically separate disk rather than another partition on the same NVMe as `C:`**.
+- **Mandatory Pre-Cutover Backup & Rollback Standard (Superseding Single-Drive Backups):**
+  1. Immediately before `V12` cutover (with all writers stopped), take a fresh custom-format backup (`pg_dump -Fc`) via privileged offline DBA credentials.
+  2. Copy and verify that dump (**SHA-256 checksum + `pg_restore --list` exit `0`**) onto **confirmed independent physical storage** (e.g., an external USB/SSD drive, physically separate internal disk, or off-host/remote object storage — **never** merely another partition/drive letter on the same NVMe SSD).
+  3. **Rollback Execution:** Stop all application writers, keep `docker compose down -v` **prohibited**, restore the verified `pg_dump -Fc` from independent physical storage into a clean `somnisense_advanced` database (`OWNER somnisense_migrator`), verify `V1`–`V11` Flyway checksums (`installed_rank = 11`, `rowsecurity = false`) and row counts (`patients=2`, `recording_sessions=4`, `prediction_runs=3`, `audit_logs=385`, `users=2`, `tenants=1`), then restart application services against `V11`.
+
+---
+
+## 5. Unresolved Risks & Explicit GO / NO-GO Recommendation
+
+### Unresolved Non-Blocking Risks
+1. **Live Container Unverified in This Turn:** Docker Desktop was offline during this read-only gate; live `pg_roles` and `V1`–`V11` checksums must be re-checked when the container starts for cutover.
+2. **Backup Drive Physical Independence Unconfirmed:** `I:` vs `C:` physical disk separation could not be queried via CIM in sandbox; cutover must explicitly replicate/verify the pre-cutover dump on confirmed independent physical storage.
+3. **Runtime Migrator Password Exposure Risk if Stored in `.env`:** Leaving `SOMNISENSE_MIGRATOR_PASSWORD` in `.env` allows Spring Boot startup to invoke Flyway as `somnisense_migrator`; enforce transient migrator credential injection and `SPRING_FLYWAY_ENABLED=false` for normal runtime.
+4. **Local-Dev `X-Tenant-ID` Spoof Returns `500` Instead of `403` (Low #1):** Affects `local` profile HMAC dev tokens only; zero data leak.
+
+### Explicit Recommendation: **`GO` (Zero Security or Product Regressions; Conditional on Maintenance-Window Preflight)**
+
+- **Technical Readiness:** **`GO`** — `0` security regressions, `0` product regressions, `16/16` targeted `M3-C` & security suites passing on PG19 `V12`, `31/46` full Maven suite with all `15` failures proven test-harness-only, `207`/`19`/`5` Python tests passing, `3/3` `uv lock --check` passing, `87/87` Vitest + frontend build passing, and `security-auditor` **`PASS`**.
+- **Mandatory Preflight Gates Before Executing `V12`:**
+  1. Re-verify `rolsuper=false, rolbypassrls=false` for `somnisense_app` (and `somnisense_migrator`) on live `somnisense-advanced-postgres`.
+  2. Capture a fresh pre-cutover `pg_dump -Fc` backup and verify SHA-256 + `pg_restore --list` on **confirmed independent physical storage** (not another partition of the same NVMe).
+  3. Confirm `somnisense_migrator` credentials are supplied transiently only for the migration window and absent from ordinary Spring Boot runtime configuration.

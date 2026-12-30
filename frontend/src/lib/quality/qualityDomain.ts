@@ -5,6 +5,7 @@ import type {
   SessionResponse,
   StreamAssetResponse,
 } from '@/types/api';
+import type { StudyAssetVersionResponse } from '@/types/api/p2';
 import { ApiClientError } from '@/lib/api';
 
 export interface QcRuleProfileOption {
@@ -57,9 +58,17 @@ export interface QualityEligibilityResult {
   blockingReason: string | null;
 }
 
+function isAuthoritativeAssetVersionEligible(asset: StudyAssetVersionResponse): boolean {
+  if (!asset.isCurrent) return false;
+  if (asset.streamKind !== 'RAW_AUDIO_WAV' && asset.streamKind !== 'SPO2_1HZ_CSV') return false;
+  if (asset.mappingStatus !== 'AUTO_MAPPED' && asset.mappingStatus !== 'USER_CONFIRMED') return false;
+  return true;
+}
+
 export function evaluateQualityEligibility(
   session: SessionResponse | undefined | null,
   authSession: AuthSession | null,
+  assetVersions?: readonly StudyAssetVersionResponse[],
 ): QualityEligibilityResult {
   if (!session) {
     return {
@@ -72,6 +81,21 @@ export function evaluateQualityEligibility(
       blockingReason: 'Select a recording session to inspect quality assessments.',
     };
   }
+
+  // Match AuthoritativeAssetResolver.java: if ANY study_asset_versions row exists,
+  // study_asset_versions is the sole authoritative source (never fall back to legacy stream_assets).
+  const versionList: readonly StudyAssetVersionResponse[] = assetVersions ?? [];
+  const hasVersionedAssets = versionList.length > 0;
+  const authoritativeVersions = hasVersionedAssets
+    ? versionList.filter(isAuthoritativeAssetVersionEligible)
+    : [];
+  const audioVersion: StudyAssetVersionResponse | null =
+    authoritativeVersions.find((v) => v.streamKind === 'RAW_AUDIO_WAV') ?? null;
+  const spo2Version: StudyAssetVersionResponse | null =
+    authoritativeVersions.find((v) => v.streamKind === 'SPO2_1HZ_CSV') ?? null;
+  const presentVersionSensors = [audioVersion, spo2Version].filter(
+    (v): v is StudyAssetVersionResponse => v !== null,
+  );
 
   const audioAsset = session.streams.find((s) => s.streamKind === 'RAW_AUDIO_WAV') ?? null;
   const spo2Asset = session.streams.find((s) => s.streamKind === 'SPO2_1HZ_CSV') ?? null;
@@ -92,20 +116,36 @@ export function evaluateQualityEligibility(
     session.durationSeconds > 0 &&
     session.durationSeconds <= 172_800;
 
-  const allChecksumsVerified = presentSensors.every((s) => s.checksumVerified);
-  const sensorsMet = presentSensors.length > 0 && allChecksumsVerified;
-
+  let sensorsMet: boolean;
   let sensorDetail: string;
-  if (presentSensors.length === 0) {
-    sensorDetail = 'Requires at least one uploaded RAW_AUDIO_WAV or SPO2_1HZ_CSV sensor stream.';
-  } else if (!allChecksumsVerified) {
-    const badKinds = presentSensors
-      .filter((s) => !s.checksumVerified)
-      .map((s) => s.streamKind)
-      .join(', ');
-    sensorDetail = `Stored asset(s) [${badKinds}] failed SHA-256 verification (checksumVerified = false).`;
+  if (hasVersionedAssets) {
+    const failedVersions = presentVersionSensors.filter((v) => v.validationStatus === 'ERROR');
+    if (presentVersionSensors.length === 0) {
+      sensorsMet = false;
+      sensorDetail =
+        'Requires at least one mapped RAW_AUDIO_WAV or SPO2_1HZ_CSV file version (confirm any unmapped uploads in the Study Workspace).';
+    } else if (failedVersions.length > 0) {
+      sensorsMet = false;
+      sensorDetail = `Current file version(s) [${failedVersions.map((v) => v.streamKind).join(', ')}] failed validation (ERROR). Replace or remap in the Study Workspace.`;
+    } else {
+      sensorsMet = true;
+      sensorDetail = `Verified versioned file(s): ${presentVersionSensors.map((v) => `${v.streamKind} v${v.versionNumber}`).join(', ')}.`;
+    }
   } else {
-    sensorDetail = `Verified sensor asset(s): ${presentSensors.map((s) => s.streamKind).join(', ')}.`;
+    const allChecksumsVerified = presentSensors.every((s) => s.checksumVerified);
+    sensorsMet = presentSensors.length > 0 && allChecksumsVerified;
+
+    if (presentSensors.length === 0) {
+      sensorDetail = 'Requires at least one uploaded RAW_AUDIO_WAV or SPO2_1HZ_CSV sensor stream.';
+    } else if (!allChecksumsVerified) {
+      const badKinds = presentSensors
+        .filter((s) => !s.checksumVerified)
+        .map((s) => s.streamKind)
+        .join(', ');
+      sensorDetail = `Stored asset(s) [${badKinds}] failed SHA-256 verification (checksumVerified = false).`;
+    } else {
+      sensorDetail = `Verified sensor asset(s): ${presentSensors.map((s) => s.streamKind).join(', ')}.`;
+    }
   }
 
   const checks: QualityEligibilityCheckItem[] = [

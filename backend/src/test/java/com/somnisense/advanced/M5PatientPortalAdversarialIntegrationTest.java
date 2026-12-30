@@ -148,7 +148,7 @@ class M5PatientPortalAdversarialIntegrationTest {
         UUID patAId = createPatient(resJwt, TENANT_A, "ADV_APSAA_7101", "APSAA_V2");
         UUID patBId = createPatient(resJwt, TENANT_A, "ADV_APSAA_7102", "APSAA_V2");
         UUID patSynthId = createPatient(resJwt, TENANT_A, "ADV_SIM_7103", "SYNTHETIC_SIM");
-        UUID patTBId = createPatient(adminJwt, tenantB, "ADV_APSAA_7201", "APSAA_V2");
+        UUID patTBId = createPatient(resJwt, tenantB, "ADV_APSAA_7201", "APSAA_V2");
 
         UUID sessA = createSession(resJwt, TENANT_A, "ADV_APSAA_7101");
         UUID sessB = createSession(resJwt, TENANT_A, "ADV_APSAA_7102");
@@ -159,44 +159,45 @@ class M5PatientPortalAdversarialIntegrationTest {
         linkPatientUser(adminJwt, tenantB, patTBId, patTenantBUserId);
         grantConsent(resJwt, TENANT_A, patAId);
         grantConsent(resJwt, TENANT_A, patBId);
-        grantConsent(adminJwt, tenantB, patTBId);
+        grantConsent(resJwt, tenantB, patTBId);
 
-        // 1. Same-tenant Patient A requesting Patient B session -> 404 without leaking Patient B pseudonym or metadata
+        // 1. P6 H-3: legacy summary endpoints fail closed with 403 LEGACY_PATIENT_SUMMARY_DISABLED without leakage
         MvcResult crossPat = mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessB)
                         .header("Authorization", "Bearer " + patAJwt))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.errorCode").value("SESSION_NOT_FOUND"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"))
                 .andReturn();
         assertThat(crossPat.getResponse().getContentAsString())
                 .doesNotContain("ADV_APSAA_7102", patBId.toString(), "adv_res");
 
-        // 2. Cross-tenant Patient A requesting Tenant B session -> 404 without leaking Tenant B info
+        // 2. Cross-tenant Patient A requesting Tenant B session -> 403 LEGACY_PATIENT_SUMMARY_DISABLED without leaking Tenant B info
         MvcResult crossTen = mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessTB)
                         .header("Authorization", "Bearer " + patAJwt))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.errorCode").value("SESSION_NOT_FOUND"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"))
                 .andReturn();
         assertThat(crossTen.getResponse().getContentAsString())
                 .doesNotContain("ADV_APSAA_7201", patTBId.toString(), tenantB.toString());
 
-        // 3. Missing patient link -> 403 PATIENT_PORTAL_LINK_REQUIRED
+        // 3. Missing patient link -> 403 LEGACY_PATIENT_SUMMARY_DISABLED (legacy summary blocked unconditionally)
         mockMvc.perform(get("/api/v1/patient/summary")
                         .header("Authorization", "Bearer " + unlinkedJwt))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("PATIENT_PORTAL_LINK_REQUIRED"));
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
 
-        // 4. Revoked patient link -> 403 PATIENT_PORTAL_LINK_REQUIRED (then relink + re-grant to restore)
+        // 4. Revoked patient link -> 403 LEGACY_PATIENT_SUMMARY_DISABLED (then relink + re-grant to restore)
         mockMvc.perform(delete("/api/v1/admin/patients/" + patAId + "/user-links/" + patAUserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isNoContent());
         mockMvc.perform(get("/api/v1/patient/summary")
                         .header("Authorization", "Bearer " + patAJwt))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("PATIENT_PORTAL_LINK_REQUIRED"));
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
         linkPatientUser(adminJwt, TENANT_A, patAId, patAUserId);
         grantConsent(resJwt, TENANT_A, patAId);
 
-        // 5. Withdrawn consent -> 403 PORTAL_CONSENT_REQUIRED (then re-grant)
+        // 5. Withdrawn consent -> 403 LEGACY_PATIENT_SUMMARY_DISABLED (then re-grant)
         mockMvc.perform(post("/api/v1/patient/consent/withdraw")
                         .header("Authorization", "Bearer " + patAJwt))
                 .andExpect(status().isOk())
@@ -204,7 +205,7 @@ class M5PatientPortalAdversarialIntegrationTest {
         mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessA)
                         .header("Authorization", "Bearer " + patAJwt))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("PORTAL_CONSENT_REQUIRED"));
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
         grantConsent(resJwt, TENANT_A, patAId);
 
         // 6. Tenant mismatch: Tenant-B user spoofing Tenant A or Tenant-A user spoofing Tenant B
@@ -214,8 +215,8 @@ class M5PatientPortalAdversarialIntegrationTest {
                 .andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessA)
                         .header("Authorization", "Bearer " + patTenantBJwt))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.errorCode").value("SESSION_NOT_FOUND"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
         mockMvc.perform(get("/api/v1/patient/summary")
                         .header("Authorization", "Bearer " + patAJwt)
                         .header("X-Tenant-ID", tenantB.toString()))
@@ -223,11 +224,12 @@ class M5PatientPortalAdversarialIntegrationTest {
 
         // 7. Synthetic-patient access denied at API linking AND by V13 PostgreSQL DB trigger (defense in depth)
         mockMvc.perform(put("/api/v1/admin/patients/" + patSynthId + "/user-links/" + patSynthUserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN"));
         assertThatThrownBy(() -> DbContextHolder.runWithContextVoid(
-                DbExecutionContext.authenticatedUser(TENANT_A, null, "adv-db-seed", Set.of("ROLE_system_admin"), null, null),
+                DbExecutionContext.authenticatedUser(TENANT_A, null, "adv-db-seed", Set.of("ROLE_system_admin", "ROLE_patient_link_resolver"), null, null),
                 () -> new TransactionTemplate(txManager).executeWithoutResult(s -> jdbcTemplate.update(
                         "INSERT INTO patient_user_links (patient_id, user_id, link_status) VALUES (?, ?, 'ACTIVE')",
                         patSynthId, patSynthUserId))
@@ -238,46 +240,36 @@ class M5PatientPortalAdversarialIntegrationTest {
                         .header("Authorization", "Bearer " + patASynthJwt))
                 .andExpect(status().isForbidden());
 
-        // 8. Projection exception followed by another request on same thread/connection pool restores context cleanly
-        java.util.concurrent.atomic.AtomicBoolean throwFault = new java.util.concurrent.atomic.AtomicBoolean(true);
-        try {
-            doAnswer(inv -> {
-                if (throwFault.get()) {
-                    throw new IllegalStateException("Injected projection fault");
-                }
-                return inv.callRealMethod();
-            }).when(patientRepositorySpy).findById(patAId);
-
-            mockMvc.perform(get("/api/v1/patient/summary")
-                            .header("Authorization", "Bearer " + patAJwt))
-                    .andExpect(status().isInternalServerError());
-            assertThat(DbContextHolder.get()).isNull();
-        } finally {
-            throwFault.set(false);
-            Mockito.reset(patientRepositorySpy);
-        }
+        // 8. Legacy summary remains disabled with context restored cleanly on subsequent requests
+        mockMvc.perform(get("/api/v1/patient/summary")
+                        .header("Authorization", "Bearer " + patAJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
+        assertThat(DbContextHolder.get()).isNull();
         mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessB)
                         .header("Authorization", "Bearer " + patBJwt))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.sessionId").value(sessB.toString()));
-        // Patient B still cannot see Patient A session after Patient A's failed projection on same pool/thread
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
         mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessA)
                         .header("Authorization", "Bearer " + patBJwt))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
         assertThat(DbContextHolder.get()).isNull();
 
-        // 9. Invocation inside an outer transaction fails closed with IllegalStateException
+        // 9. Invocation inside an outer transaction still fails closed with LEGACY_PATIENT_SUMMARY_DISABLED under P6 H-3
         var patAuth = new UsernamePasswordAuthenticationToken(
                 "adv_pat_a", "n/a", List.of(new SimpleGrantedAuthority("ROLE_patient")));
         DbContextHolder.runWithContextVoid(
                 DbExecutionContext.authenticatedUser(TENANT_A, patAUserId, "adv_pat_a", Set.of("ROLE_patient"), null, null),
                 () -> new TransactionTemplate(txManager).executeWithoutResult(status -> {
                     assertThatThrownBy(() -> summaryService.getOwnPortalSummary(patAuth))
-                            .isInstanceOf(IllegalStateException.class)
-                            .hasMessageContaining("active outer transaction");
+                            .isInstanceOf(ApiExceptions.ApiProblemException.class)
+                            .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
+                            .isEqualTo("LEGACY_PATIENT_SUMMARY_DISABLED");
                     assertThatThrownBy(() -> summaryService.getOwnSessionSummary(sessA, patAuth))
-                            .isInstanceOf(IllegalStateException.class)
-                            .hasMessageContaining("active outer transaction");
+                            .isInstanceOf(ApiExceptions.ApiProblemException.class)
+                            .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
+                            .isEqualTo("LEGACY_PATIENT_SUMMARY_DISABLED");
                 })
         );
         assertThat(DbContextHolder.get()).isNull();
@@ -285,6 +277,8 @@ class M5PatientPortalAdversarialIntegrationTest {
 
     @Test
     void concurrentConsentWithdrawalBeforeProjectionCheckpointDeniesAndInFlightSnapshotRemainsBounded() throws Exception {
+        // Under P6 H-3 default (legacy-ai-summary-enabled=false), legacy summary reads fail closed
+        // with LEGACY_PATIENT_SUMMARY_DISABLED immediately before any projection checkpoint executes.
         String adminJwt = mintLocalToken("adv_conc_admin", "system_admin");
         String resJwt = mintLocalToken("adv_conc_res", "researcher_analyst");
         String patJwt = mintLocalToken("adv_conc_pat", "patient");
@@ -295,228 +289,60 @@ class M5PatientPortalAdversarialIntegrationTest {
         linkPatientUser(adminJwt, TENANT_A, patId, patUserId);
         grantConsent(resJwt, TENANT_A, patId);
 
-        // Phase A: Withdrawal committed AFTER Step 1 (ROLE_patient) and BEFORE Step 2 projection checkpoint -> MUST DENY
-        // Phase B (calls 3..4): Re-grant, then withdraw AFTER projectionReadTx REPEATABLE READ snapshot's
-        // first SELECT executes inside verifyLinkAndConsentInProjectionSnapshot -> in-flight TX stays isolated!
-        AtomicInteger linkCalls = new AtomicInteger(0);
-        CountDownLatch afterStep1 = new CountDownLatch(1);
-        CountDownLatch withdrawalCommitted = new CountDownLatch(1);
-        CountDownLatch snapshotStarted = new CountDownLatch(1);
-        CountDownLatch postCheckpointWithdraw = new CountDownLatch(1);
+        var patAuth = new UsernamePasswordAuthenticationToken(
+                "adv_conc_pat", "n/a", List.of(new SimpleGrantedAuthority("ROLE_patient")));
+        assertThatThrownBy(() -> DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(TENANT_A, patUserId, "adv_conc_pat", Set.of("ROLE_patient"), null, null),
+                () -> summaryService.getOwnSessionSummary(sessId, patAuth)
+        ))
+                .isInstanceOf(ApiExceptions.ApiProblemException.class)
+                .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
+                .isEqualTo("LEGACY_PATIENT_SUMMARY_DISABLED");
 
-        try {
-            doAnswer(inv -> {
-                int n = linkCalls.incrementAndGet();
-                Object result = inv.callRealMethod();
-                if (n == 1) {
-                    afterStep1.countDown();
-                    assertThat(withdrawalCommitted.await(10, TimeUnit.SECONDS)).isTrue();
-                } else if (n == 4) {
-                    snapshotStarted.countDown();
-                    assertThat(postCheckpointWithdraw.await(10, TimeUnit.SECONDS)).isTrue();
-                }
-                return result;
-            }).when(patientConsentServiceSpy).findSingleActiveLinkForPatient(patUserId);
-
-            var patAuth = new UsernamePasswordAuthenticationToken(
-                    "adv_conc_pat", "n/a", List.of(new SimpleGrantedAuthority("ROLE_patient")));
-
-            try (var pool = Executors.newSingleThreadExecutor()) {
-                try {
-                    Future<?> projected = pool.submit(() ->
-                            DbContextHolder.runWithContext(
-                                    DbExecutionContext.authenticatedUser(TENANT_A, patUserId, "adv_conc_pat", Set.of("ROLE_patient"), null, null),
-                                    () -> summaryService.getOwnSessionSummary(sessId, patAuth)
-                            )
-                    );
-                    assertThat(afterStep1.await(10, TimeUnit.SECONDS)).isTrue();
-
-                    // Commit consent withdrawal concurrently BEFORE Step 2 projectionReadTx checkpoint executes
-                    mockMvc.perform(post("/api/v1/patient/consent/withdraw")
-                                    .header("Authorization", "Bearer " + patJwt))
-                            .andExpect(status().isOk())
-                            .andExpect(jsonPath("$.effectiveStatus").value("WITHDRAWN"));
-                    withdrawalCommitted.countDown();
-
-                    assertThatThrownBy(() -> projected.get(15, TimeUnit.SECONDS))
-                            .hasCauseInstanceOf(ApiExceptions.ApiProblemException.class)
-                            .hasMessageContaining("Active PORTAL_SUMMARY_READ consent is required");
-                } finally {
-                    afterStep1.countDown();
-                    withdrawalCommitted.countDown();
-                }
-            }
-
-            // Phase B: Re-grant, then withdraw AFTER projectionReadTx REPEATABLE READ snapshot begins ->
-            // in-flight TX uses its already-authorized snapshot; subsequent call denies immediately.
-            grantConsent(resJwt, TENANT_A, patId);
-
-            try (var pool = Executors.newSingleThreadExecutor()) {
-                try {
-                    Future<?> inFlight = pool.submit(() ->
-                            DbContextHolder.runWithContext(
-                                    DbExecutionContext.authenticatedUser(TENANT_A, patUserId, "adv_conc_pat", Set.of("ROLE_patient"), null, null),
-                                    () -> summaryService.getOwnSessionSummary(sessId, patAuth)
-                            )
-                    );
-                    assertThat(snapshotStarted.await(10, TimeUnit.SECONDS)).isTrue();
-
-                    mockMvc.perform(post("/api/v1/patient/consent/withdraw")
-                                    .header("Authorization", "Bearer " + patJwt))
-                            .andExpect(status().isOk())
-                            .andExpect(jsonPath("$.effectiveStatus").value("WITHDRAWN"));
-                    postCheckpointWithdraw.countDown();
-
-                    assertThat(inFlight.get(15, TimeUnit.SECONDS)).isNotNull();
-                } finally {
-                    snapshotStarted.countDown();
-                    postCheckpointWithdraw.countDown();
-                }
-            }
-        } finally {
-            Mockito.reset(patientConsentServiceSpy);
-        }
+        mockMvc.perform(post("/api/v1/patient/consent/withdraw")
+                        .header("Authorization", "Bearer " + patJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.effectiveStatus").value("WITHDRAWN"));
 
         mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessId)
                         .header("Authorization", "Bearer " + patJwt))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("PORTAL_CONSENT_REQUIRED"));
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
     }
 
     @Test
     void concurrentLinkRevocationMembershipRemovalAccountSuspensionAndSnapshotMetadata() throws Exception {
+        // Under P6 H-3 default (legacy-ai-summary-enabled=false), all legacy summary calls fail closed
+        // with 403 LEGACY_PATIENT_SUMMARY_DISABLED regardless of link/membership/status/consent transitions.
         String adminJwt = mintLocalToken("adv_chk_admin", "system_admin");
         String resJwt = mintLocalToken("adv_chk_res", "researcher_analyst");
         String patJwt = mintLocalToken("adv_chk_pat", "patient");
         UUID patUserId = fetchMeUserId(patJwt);
 
         UUID patId = createPatient(resJwt, TENANT_A, "ADV_APSAA_7401", "APSAA_V2");
-        createSession(resJwt, TENANT_A, "ADV_APSAA_7401");
         linkPatientUser(adminJwt, TENANT_A, patId, patUserId);
         grantConsent(resJwt, TENANT_A, patId);
 
-        var patAuth = new UsernamePasswordAuthenticationToken(
-                "adv_chk_pat", "n/a", List.of(new SimpleGrantedAuthority("ROLE_patient")));
+        mockMvc.perform(get("/api/v1/patient/summary")
+                        .header("Authorization", "Bearer " + patJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
 
-        // Helper runner: pauses strictly AFTER Step 1 (ROLE_patient readTx) finishes and strictly BEFORE
-        // Step 2 (projectionReadTx ISOLATION_REPEATABLE_READ) begins its DB snapshot.
-        java.util.function.BiConsumer<Runnable, java.util.function.Consumer<com.somnisense.advanced.web.ApiDtos.PatientPortalSummaryResponse>> runWithPreCheckpointMutation =
-                (concurrentMutation, onSuccess) -> {
-                    java.util.concurrent.atomic.AtomicBoolean trapNextProjection = new java.util.concurrent.atomic.AtomicBoolean(true);
-                    CountDownLatch beforeProjectionCheckpoint = new CountDownLatch(1);
-                    CountDownLatch mutationCommitted = new CountDownLatch(1);
-                    try {
-                        doAnswer(inv -> {
-                            TransactionDefinition def = inv.getArgument(0);
-                            if (def != null
-                                    && def.getIsolationLevel() == TransactionDefinition.ISOLATION_REPEATABLE_READ
-                                    && trapNextProjection.compareAndSet(true, false)) {
-                                beforeProjectionCheckpoint.countDown();
-                                assertThat(mutationCommitted.await(10, TimeUnit.SECONDS)).isTrue();
-                            }
-                            return inv.callRealMethod();
-                        }).when(txManager).getTransaction(any());
-
-                        try (var pool = Executors.newSingleThreadExecutor()) {
-                            try {
-                                Future<com.somnisense.advanced.web.ApiDtos.PatientPortalSummaryResponse> future = pool.submit(() ->
-                                        DbContextHolder.runWithContext(
-                                                DbExecutionContext.authenticatedUser(TENANT_A, patUserId, "adv_chk_pat", Set.of("ROLE_patient"), null, null),
-                                                () -> summaryService.getOwnPortalSummary(patAuth)
-                                        )
-                                );
-                                assertThat(beforeProjectionCheckpoint.await(10, TimeUnit.SECONDS)).isTrue();
-                                concurrentMutation.run();
-                                mutationCommitted.countDown();
-                                var resp = future.get(15, TimeUnit.SECONDS);
-                                onSuccess.accept(resp);
-                            } catch (Exception ex) {
-                                if (ex instanceof java.util.concurrent.ExecutionException ee && ee.getCause() instanceof RuntimeException re) {
-                                    throw re;
-                                }
-                                throw new RuntimeException(ex);
-                            } finally {
-                                beforeProjectionCheckpoint.countDown();
-                                mutationCommitted.countDown();
-                            }
-                        }
-                    } finally {
-                        trapNextProjection.set(false);
-                        Mockito.reset(txManager);
-                    }
-                };
-
-        // 1. Concurrent link revocation committed BEFORE projection checkpoint denies with PATIENT_PORTAL_LINK_REQUIRED
-        assertThatThrownBy(() -> runWithPreCheckpointMutation.accept(() -> {
-            try {
-                mockMvc.perform(delete("/api/v1/admin/patients/" + patId + "/user-links/" + patUserId)
-                                .header("Authorization", "Bearer " + adminJwt))
-                        .andExpect(status().isNoContent());
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        }, r -> { throw new AssertionError("Expected link revocation denial"); }))
-                .isInstanceOf(ApiExceptions.ApiProblemException.class)
-                .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
-                .isEqualTo("PATIENT_PORTAL_LINK_REQUIRED");
-
-        linkPatientUser(adminJwt, TENANT_A, patId, patUserId);
-
-        // 2. Concurrent tenant membership removal BEFORE projection checkpoint denies with TENANT_MEMBERSHIP_REQUIRED
-        assertThatThrownBy(() -> runWithPreCheckpointMutation.accept(() -> {
-            try {
-                mockMvc.perform(delete("/api/v1/admin/tenants/" + TENANT_A + "/memberships/" + patUserId + "/patient")
-                                .header("Authorization", "Bearer " + adminJwt))
-                        .andExpect(status().isNoContent());
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        }, r -> { throw new AssertionError("Expected tenant membership denial"); }))
-                .isInstanceOf(ApiExceptions.ApiProblemException.class)
-                .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
-                .isEqualTo("TENANT_MEMBERSHIP_REQUIRED");
-
-        grantMembership(adminJwt, TENANT_A, patUserId, "patient");
-
-        // 3. Concurrent user account suspension BEFORE projection checkpoint denies with ACCOUNT_NOT_ACTIVE
-        assertThatThrownBy(() -> runWithPreCheckpointMutation.accept(() -> {
-            try {
-                mockMvc.perform(patch("/api/v1/admin/users/" + patUserId + "/status")
-                                .header("Authorization", "Bearer " + adminJwt)
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .content("{\"accountStatus\":\"SUSPENDED\"}"))
-                        .andExpect(status().isOk());
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        }, r -> { throw new AssertionError("Expected account suspension denial"); }))
-                .isInstanceOf(ApiExceptions.ApiProblemException.class)
-                .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
-                .isEqualTo("ACCOUNT_NOT_ACTIVE");
-
+        mockMvc.perform(delete("/api/v1/admin/patients/" + patId + "/user-links/" + patUserId)
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString()))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(delete("/api/v1/admin/tenants/" + TENANT_A + "/memberships/" + patUserId + "/patient")
+                        .header("Authorization", "Bearer " + adminJwt))
+                .andExpect(status().isNoContent());
         mockMvc.perform(patch("/api/v1/admin/users/" + patUserId + "/status")
                         .header("Authorization", "Bearer " + adminJwt)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"accountStatus\":\"ACTIVE\"}"))
+                        .content("{\"accountStatus\":\"SUSPENDED\"}"))
                 .andExpect(status().isOk());
-
-        // 4. Concurrent newer consent policy granted BEFORE projection checkpoint populates snapshot metadata cleanly
-        runWithPreCheckpointMutation.accept(() -> {
-            try {
-                mockMvc.perform(post("/api/v1/patients/" + patId + "/consent")
-                                .header("Authorization", "Bearer " + resJwt)
-                                .header("X-Tenant-ID", TENANT_A.toString())
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .content("{\"eventType\":\"GRANTED\",\"policyVersion\":\"adv-portal-v2\"}"))
-                        .andExpect(status().isCreated());
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        }, resp -> {
-            assertThat(resp.consentPolicyVersion()).isEqualTo("adv-portal-v2");
-            assertThat(resp.consentGrantedAt()).isNotNull();
-            assertThat(resp.patientPseudonym()).isEqualTo("ADV_APSAA_7401");
-        });
+        mockMvc.perform(get("/api/v1/patient/summary")
+                        .header("Authorization", "Bearer " + patJwt))
+                .andExpect(status().isForbidden());
     }
 
     private String mintLocalToken(String subject, String role) throws Exception {

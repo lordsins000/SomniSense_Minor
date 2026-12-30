@@ -1,12 +1,17 @@
 """Deterministic M1-B1 runtime bundle builder and checksum verifier.
 
-Reads immutable research outputs on I:\\SOMNISENSE_ADVANCED_DATA\\experiment_outputs\\ (read-only),
-copies approved files cleanly into I:\\SOMNISENSE_ADVANCED_DATA\\runtime_bundles\\<bundle_id>\\,
-verifies every SHA-256 byte-for-byte, and writes bundle_manifest.json with active_for_research=false.
+Reads immutable project-local research outputs under
+``<SOMNISENSE_RESEARCH_ARTIFACTS_ROOT>/experiment_outputs`` (default:
+``data/research_artifacts/experiment_outputs``) and manifests under
+``<SOMNISENSE_RESEARCH_ARTIFACTS_ROOT>/manifests``, copies approved files
+cleanly into ``<SOMNISENSE_RUNTIME_BUNDLES_ROOT>/<bundle_id>/``, verifies every
+SHA-256 byte-for-byte, and writes ``bundle_manifest.json`` with
+``active_for_research=false``.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import shutil
 import sys
@@ -22,6 +27,7 @@ import torch
 
 from somnisense_advanced.features.audio_quality_phase6b import PHASE6B_QC_TEMPORAL_SUPPORT_S
 from somnisense_advanced.models.multimodal_fusion import FUSION_QC_COLUMNS
+from somnisense_advanced.paths import get_research_artifacts_root, get_runtime_bundles_root
 from somnisense_inference.bundle import compute_bundle_commitment_sha256, verify_runtime_bundle
 from somnisense_inference.quality_audit import RULE_PROFILE_KWARGS
 from somnisense_inference.security import compute_file_sha256
@@ -31,14 +37,22 @@ BUNDLE_ID = "P6B_Hardened6B_DualPath_PlattCal_v1"
 
 def build_bundle(
     *,
-    experiment_root: Path = Path(r"I:\SOMNISENSE_ADVANCED_DATA\experiment_outputs"),
-    manifests_root: Path = Path(r"I:\SOMNISENSE_ADVANCED_DATA\manifests"),
-    bundles_root: Path = Path(r"I:\SOMNISENSE_ADVANCED_DATA\runtime_bundles"),
+    experiment_root: Path | None = None,
+    manifests_root: Path | None = None,
+    bundles_root: Path | None = None,
     bundle_id: str = BUNDLE_ID,
+    dry_run: bool = False,
 ) -> Path:
+    if not bundle_id or "/" in bundle_id or "\\" in bundle_id or ".." in bundle_id or ":" in bundle_id:
+        raise ValueError(f"Invalid bundle_id: {bundle_id!r}")
+    research_root = get_research_artifacts_root()
+    experiment_root = Path(experiment_root) if experiment_root is not None else research_root / "experiment_outputs"
+    manifests_root = Path(manifests_root) if manifests_root is not None else research_root / "manifests"
+    bundles_root = Path(bundles_root) if bundles_root is not None else get_runtime_bundles_root()
     bundle_dir = bundles_root / bundle_id
     artifacts_dir = bundle_dir / "artifacts"
-    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    if not dry_run:
+        artifacts_dir.mkdir(parents=True, exist_ok=True)
 
     splits = json.loads((manifests_root / "phase5d_nested_splits.json").read_text(encoding="utf-8"))
     cal_man = json.loads((manifests_root / "phase6b_calibration_manifest.json").read_text(encoding="utf-8"))
@@ -108,20 +122,34 @@ def build_bundle(
             raise RuntimeError(f"Invalid or missing source artifact: {src}")
         src_sha = compute_file_sha256(src)
         dst = bundle_dir / rel_dst
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        dst_sha = compute_file_sha256(dst)
-        if src_sha != dst_sha:
-            raise RuntimeError(f"Checksum divergence after copying {src} -> {dst}")
+        if not dry_run:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            dst_sha = compute_file_sha256(dst)
+            if src_sha != dst_sha:
+                raise RuntimeError(f"Checksum divergence after copying {src} -> {dst}")
+            byte_size = int(dst.stat().st_size)
+        else:
+            dst_sha = src_sha
+            byte_size = int(src.stat().st_size)
         artifact_records.append(
             {
                 "role": role,
                 "relative_path": rel_dst,
-                "byte_size": int(dst.stat().st_size),
+                "byte_size": byte_size,
                 "sha256": dst_sha,
                 "source_reference": str(src.relative_to(experiment_root)).replace("\\", "/"),
             }
         )
+
+    if dry_run:
+        bundle_sha256 = compute_bundle_commitment_sha256(artifact_records)
+        print(
+            f"DRY_RUN_OK: bundle_id={bundle_id} artifacts={len(artifact_records)} "
+            f"bundle_sha256={bundle_sha256} experiment_root={experiment_root} "
+            f"manifests_root={manifests_root} bundles_root={bundles_root}"
+        )
+        return bundle_dir / "bundle_manifest.json"
 
     fold_pipelines: list[dict[str, Any]] = []
     outer_folds = splits["outer_folds"]
@@ -272,5 +300,22 @@ def build_bundle(
     return manifest_path
 
 
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Build and verify a deterministic SOMNISENSE runtime bundle.")
+    parser.add_argument("--experiment-root", type=Path, default=None, help="Override experiment_outputs root.")
+    parser.add_argument("--manifests-root", type=Path, default=None, help="Override manifests root.")
+    parser.add_argument("--bundles-root", type=Path, default=None, help="Override output runtime_bundles root.")
+    parser.add_argument("--bundle-id", type=str, default=BUNDLE_ID, help="Target bundle identifier.")
+    parser.add_argument("--dry-run", action="store_true", help="Verify sources and compute commitment SHA-256 without writing files.")
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    build_bundle()
+    args = _parse_args()
+    build_bundle(
+        experiment_root=args.experiment_root,
+        manifests_root=args.manifests_root,
+        bundles_root=args.bundles_root,
+        bundle_id=args.bundle_id,
+        dry_run=args.dry_run,
+    )

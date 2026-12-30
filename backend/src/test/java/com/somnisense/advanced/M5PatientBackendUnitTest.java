@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.somnisense.advanced.config.AppProperties;
 import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.domain.PatientConsentEventEntity;
 import com.somnisense.advanced.domain.PatientEntity;
@@ -47,7 +48,7 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 class M5PatientBackendUnitTest {
 
     @Test
-    void patientRegistryEnforcesSyntheticNamingAndGlobalPseudonymConflict() {
+    void patientRegistryEnforcesSyntheticNamingAndTenantScopedPseudonymConflict() {
         PatientRepository patientRepo = mock(PatientRepository.class);
         TenantPatientLinkRepository tenantPatientLinkRepo = mock(TenantPatientLinkRepository.class);
         IdentityLifecycleService lifecycle = mock(IdentityLifecycleService.class);
@@ -58,7 +59,7 @@ class M5PatientBackendUnitTest {
         UUID tenantId = UUID.randomUUID();
         TenantEntity tenant = new TenantEntity("tenant_a", "Tenant A");
         ReflectionTestUtils.setField(tenant, "tenantId", tenantId);
-        when(lifecycle.resolveActiveTenantForPatientWrite(auth, tenantId)).thenReturn(tenant);
+        when(lifecycle.resolveActiveTenantForPatientWrite(auth, tenantId, "PATIENT_CREATE")).thenReturn(tenant);
 
         // Cohort/pseudonym mismatch rejected both ways
         assertThatThrownBy(() -> service.createPatient(
@@ -73,8 +74,8 @@ class M5PatientBackendUnitTest {
                 .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
                 .isEqualTo("COHORT_PSEUDONYM_MISMATCH");
 
-        // Cross-tenant DB unique constraint (23505) translates to 409 PATIENT_PSEUDONYM_UNAVAILABLE
-        when(patientRepo.findByPatientPseudonym("ADV_APSAA_0999")).thenReturn(Optional.empty());
+        // Tenant-scoped DB unique constraint (23505) translates to 409 PATIENT_IDENTIFIER_CONFLICT
+        when(patientRepo.findByTenantIdAndPatientPseudonym(tenantId, "ADV_APSAA_0999")).thenReturn(Optional.empty());
         when(patientRepo.saveAndFlush(any(PatientEntity.class))).thenThrow(
                 new DataIntegrityViolationException("duplicate key", new java.sql.SQLException("duplicate key", "23505")));
 
@@ -82,7 +83,7 @@ class M5PatientBackendUnitTest {
                 new ApiDtos.CreatePatientRequest("ADV_APSAA_0999", DomainEnums.CohortOrigin.APSAA_V2), tenantId, auth))
                 .isInstanceOf(ApiExceptions.ConflictException.class)
                 .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
-                .isEqualTo("PATIENT_PSEUDONYM_UNAVAILABLE");
+                .isEqualTo("PATIENT_IDENTIFIER_CONFLICT");
 
         // Monotonic occurredAt ensures same-microsecond consent transitions do not collide on UUIDv4 tie-breaking
         Instant t0 = Instant.parse("2026-12-11T12:00:00.123456Z");
@@ -109,19 +110,19 @@ class M5PatientBackendUnitTest {
         AuditService audit = mock(AuditService.class);
 
         PatientConsentService service = new PatientConsentService(patientRepo, linkRepo, consentRepo, lifecycle, audit);
-        var adminAuth = new UsernamePasswordAuthenticationToken("admin-1", "n/a", List.of(new SimpleGrantedAuthority("ROLE_system_admin")));
+        var staffAuth = new UsernamePasswordAuthenticationToken("staff-1", "n/a", List.of(new SimpleGrantedAuthority("ROLE_researcher_analyst")));
         UUID patientId = UUID.randomUUID();
         UUID tenantId = UUID.randomUUID();
 
         // Missing tenant context fails closed
         DbContextHolder.clear();
-        assertThatThrownBy(() -> service.getConsentStatusForGovernance(patientId, adminAuth))
+        assertThatThrownBy(() -> service.getConsentStatusForGovernance(patientId, staffAuth))
                 .isInstanceOf(ApiExceptions.ApiProblemException.class)
                 .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
                 .isEqualTo("TENANT_CONTEXT_REQUIRED");
 
         DbContextHolder.runWithContextVoid(
-                DbExecutionContext.authenticatedUser(tenantId, UUID.randomUUID(), "admin-1", List.of("ROLE_system_admin"), null, null),
+                DbExecutionContext.authenticatedUser(tenantId, UUID.randomUUID(), "staff-1", List.of("ROLE_researcher_analyst"), null, null),
                 () -> {
                     PatientEntity synth = new PatientEntity("ADV_SIM_1001", DomainEnums.CohortOrigin.SYNTHETIC_SIM, tenantId);
                     ReflectionTestUtils.setField(synth, "patientId", patientId);
@@ -130,11 +131,11 @@ class M5PatientBackendUnitTest {
                     assertThatThrownBy(() -> service.recordConsentForGovernance(
                             patientId,
                             new ApiDtos.RecordPatientConsentRequest(DomainEnums.ConsentEventType.GRANTED, "m5-v1", null),
-                            adminAuth))
+                            staffAuth))
                             .isInstanceOf(ApiExceptions.ApiProblemException.class)
                             .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
                             .isEqualTo("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN");
-                    verify(audit).recordIndependent(eq(adminAuth), eq("PATIENT_CONSENT_WRITE"), eq("patient:" + patientId), eq(DomainEnums.AuditOutcome.DENY));
+                    verify(audit).recordIndependent(eq(staffAuth), eq("PATIENT_CONSENT_WRITE"), eq("patient:" + patientId), eq(DomainEnums.AuditOutcome.DENY));
 
                     PatientEntity real = new PatientEntity("ADV_APSAA_1001", DomainEnums.CohortOrigin.APSAA_V2, tenantId);
                     ReflectionTestUtils.setField(real, "patientId", patientId);
@@ -145,7 +146,7 @@ class M5PatientBackendUnitTest {
                     assertThatThrownBy(() -> service.recordConsentForGovernance(
                             patientId,
                             new ApiDtos.RecordPatientConsentRequest(DomainEnums.ConsentEventType.GRANTED, "m5-v1", null),
-                            adminAuth))
+                            staffAuth))
                             .isInstanceOf(ApiExceptions.ApiProblemException.class)
                             .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
                             .isEqualTo("PATIENT_PORTAL_LINK_REQUIRED");
@@ -167,9 +168,17 @@ class M5PatientBackendUnitTest {
         PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
         when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
 
-        PatientPortalSummaryService service = new PatientPortalSummaryService(
+        // Default-disabled fail-closed behavior (P6 H-3 remediation)
+        PatientPortalSummaryService defaultDisabledService = new PatientPortalSummaryService(
                 consentService, consentRepo, patientRepo, sessionRepo, runRepo,
                 userRepo, tenantRepo, membershipRepo, audit, txManager);
+
+        // Explicitly enabled compatibility mode for legacy summary contract tests
+        AppProperties enabledProps = new AppProperties(
+                null, null, null, null, new AppProperties.PortalProperties(true));
+        PatientPortalSummaryService service = new PatientPortalSummaryService(
+                consentService, consentRepo, patientRepo, sessionRepo, runRepo,
+                userRepo, tenantRepo, membershipRepo, audit, txManager, enabledProps);
 
         UUID tenantId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
@@ -205,6 +214,19 @@ class M5PatientBackendUnitTest {
         DbContextHolder.runWithContextVoid(
                 DbExecutionContext.authenticatedUser(tenantId, userId, "pat-1", List.of("ROLE_patient"), null, null),
                 () -> {
+                    // 0. Default-disabled flag blocks legacy endpoints with explicit 403 and DENY audit
+                    assertThatThrownBy(() -> defaultDisabledService.getOwnPortalSummary(patAuth))
+                            .isInstanceOf(ApiExceptions.ApiProblemException.class)
+                            .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
+                            .isEqualTo("LEGACY_PATIENT_SUMMARY_DISABLED");
+                    assertThatThrownBy(() -> defaultDisabledService.getOwnSessionSummary(sessionId, patAuth))
+                            .isInstanceOf(ApiExceptions.ApiProblemException.class)
+                            .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
+                            .isEqualTo("LEGACY_PATIENT_SUMMARY_DISABLED");
+                    verify(audit).recordIndependent(eq(patAuth), eq("PATIENT_SUMMARY_READ"), eq("system:patient_summary"), eq(DomainEnums.AuditOutcome.DENY));
+                    verify(audit).recordIndependent(eq(patAuth), eq("PATIENT_SUMMARY_READ"), eq("session:" + sessionId), eq(DomainEnums.AuditOutcome.DENY));
+
+                    // 1. WITHDRAWN latest consent -> 403 PORTAL_CONSENT_REQUIRED
                     assertThatThrownBy(() -> service.getOwnPortalSummary(patAuth))
                             .isInstanceOf(ApiExceptions.ApiProblemException.class)
                             .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())

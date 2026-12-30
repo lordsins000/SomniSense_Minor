@@ -33,6 +33,9 @@ public interface PredictionRunRepository extends JpaRepository<PredictionRunEnti
     @EntityGraph(attributePaths = {"session", "session.patient", "modelVersion"})
     Optional<PredictionRunEntity> findByRunIdAndSession_SessionId(UUID runId, UUID sessionId);
 
+    @EntityGraph(attributePaths = {"session", "session.patient", "modelVersion"})
+    Optional<PredictionRunEntity> findBySession_SessionIdAndIdempotencyKey(UUID sessionId, String idempotencyKey);
+
     boolean existsBySession_SessionIdAndJobStatusIn(UUID sessionId, Collection<DomainEnums.JobStatus> statuses);
 
     List<PredictionRunEntity> findAllByJobStatusIn(Collection<DomainEnums.JobStatus> statuses);

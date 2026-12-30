@@ -9,11 +9,25 @@ export const queryKeys = {
   models: {
     all: ['somnisense', 'models'] as const,
     list: () => ['somnisense', 'models', 'list'] as const,
+    inputContract: (activeTenantId: string | null) =>
+      ['somnisense', 'models', 'active', 'input-contract', activeTenantId] as const,
+    runtimeReadiness: (activeTenantId: string | null) =>
+      ['somnisense', 'models', 'active', 'runtime-readiness', activeTenantId] as const,
   },
   sessions: {
     all: ['somnisense', 'sessions'] as const,
     lists: () => ['somnisense', 'sessions', 'list'] as const,
     detail: (sessionId: string) => ['somnisense', 'sessions', 'detail', sessionId] as const,
+    metadata: (sessionId: string, activeTenantId: string | null) =>
+      ['somnisense', 'sessions', sessionId, 'metadata', activeTenantId] as const,
+    assets: (sessionId: string, activeTenantId: string | null) =>
+      ['somnisense', 'sessions', sessionId, 'assets', activeTenantId] as const,
+    assetMappings: (sessionId: string, assetVersionId: string, activeTenantId: string | null) =>
+      ['somnisense', 'sessions', sessionId, 'assets', assetVersionId, 'mappings', activeTenantId] as const,
+    readiness: (sessionId: string, activeTenantId: string | null) =>
+      ['somnisense', 'sessions', sessionId, 'readiness', activeTenantId] as const,
+    provenance: (sessionId: string, runId: string, activeTenantId: string | null) =>
+      ['somnisense', 'sessions', sessionId, 'runs', runId, 'provenance', activeTenantId] as const,
   },
   auditLogs: {
     all: ['somnisense', 'audit-logs'] as const,

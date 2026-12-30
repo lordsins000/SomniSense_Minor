@@ -459,8 +459,12 @@ def test_15_scenario_stress_matrix_and_timeline_contract(tmp_path: Path) -> None
     tone_44k = _tone_wav(n_sec, sr=44100, seed=12)
     sha_44k = _write_pcm16_wav(storage_root / "m/tone44k.wav", tone_44k, sr_hz=44100)
 
-    spo2_extreme = ["97.0"] * 30 + ["40.0", "105.0", "null", "na", "-"] * 6 + ["96.0"] * 30
+    # Values inside [0, 100] but < 50% are accepted by CSV contract and masked to NaN in model input grid
+    spo2_extreme = ["97.0"] * 30 + ["40.0", "0.0", "null", "na", "-"] * 6 + ["96.0"] * 30
     sha_extreme = _write_spo2_csv(storage_root / "m/spo2_ext.csv", spo2_extreme)
+    # Values > 100% MUST be rejected fail-closed with 400 INVALID_CSV_FORMAT
+    spo2_over_100 = ["97.0"] * 5 + ["105.0"] + ["96.0"] * 5
+    sha_over_100 = _write_spo2_csv(storage_root / "m/spo2_over100.csv", spo2_over_100)
 
     def _run(name: str, assets: dict, *, regime: str = "MAXF1", slope: float = 1.0, intercept: float = 0.0) -> dict:
         resp = client.post(
@@ -541,9 +545,25 @@ def test_15_scenario_stress_matrix_and_timeline_contract(tmp_path: Path) -> None
         s10 = _run("10_resample44k", {"raw_audio_uri": "m/tone44k.wav", "raw_audio_sha256": sha_44k, "spo2_uri": "m/spo2_clean.csv", "spo2_sha256": sha_spo2}, slope=1.0005, intercept=1.0)
         assert s10["n_seconds_total"] == 91 and not s10["abstained_full"]
 
-        # 11. Extreme out-of-range / non-finite CSV tokens safely masked
+        # 11. Out-of-model-support (<50%) & missing tokens safely masked; >100% CSV value rejected fail-closed
         s11 = _run("11_extreme_spo2", {"raw_audio_uri": "m/tone.wav", "raw_audio_sha256": sha_tone, "spo2_uri": "m/spo2_ext.csv", "spo2_sha256": sha_extreme})
         assert abs(s11["valid_phys_pct"] - (60.0 / 90.0) * 100.0) < 0.01
+        r_over_100 = client.post(
+            "/internal/v1/infer",
+            headers={"X-Internal-Service-Token": tok},
+            json={
+                "run_id": str(uuid.uuid4()),
+                "session_id": str(uuid.uuid4()),
+                "patient_pseudonym": "ADV_SIM_0010",
+                "cohort_origin": "SYNTHETIC_SIM",
+                "assets": {"raw_audio_uri": "m/tone.wav", "raw_audio_sha256": sha_tone, "spo2_uri": "m/spo2_over100.csv", "spo2_sha256": sha_over_100},
+                "model_tag": "P6B_Hardened6B_DualPath_PlattCal_v1",
+                "bundle_sha256": bundle_sha,
+                "output_npz_uri": "m/11_over100.npz",
+            },
+        )
+        assert r_over_100.status_code == 400
+        assert r_over_100.json()["error_code"] == "INVALID_CSV_FORMAT"
 
         # 12. Deterministic repeatability (same inputs -> 0.0 diff)
         s12a = _run("12a_rep", {"raw_audio_uri": "m/tone.wav", "raw_audio_sha256": sha_tone, "spo2_uri": "m/spo2_clean.csv", "spo2_sha256": sha_spo2})

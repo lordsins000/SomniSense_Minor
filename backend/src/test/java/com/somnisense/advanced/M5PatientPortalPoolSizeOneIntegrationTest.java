@@ -123,7 +123,8 @@ class M5PatientPortalPoolSizeOneIntegrationTest {
 
         // DENY inside linkPatientPortalUser must not deadlock on pool size 1
         mockMvc.perform(put("/api/v1/admin/patients/" + synthPatientId + "/user-links/" + patUserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN"));
 
@@ -143,13 +144,14 @@ class M5PatientPortalPoolSizeOneIntegrationTest {
 
         // Link -> DENY summary without consent -> grant -> ALLOW summary -> withdraw -> DENY summary
         mockMvc.perform(put("/api/v1/admin/patients/" + realPatientId + "/user-links/" + patUserId)
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
                 .andExpect(status().isOk());
 
         mockMvc.perform(get("/api/v1/patient/summary")
                         .header("Authorization", "Bearer " + patJwt))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("PORTAL_CONSENT_REQUIRED"));
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
 
         mockMvc.perform(post("/api/v1/patients/" + realPatientId + "/consent")
                         .header("Authorization", "Bearer " + researcherJwt)
@@ -157,11 +159,11 @@ class M5PatientPortalPoolSizeOneIntegrationTest {
                         .content("{\"eventType\":\"GRANTED\",\"policyVersion\":\"m5-v1\"}"))
                 .andExpect(status().isCreated());
 
+        // P6 H-3: legacy unapproved AI summary remains disabled even after consent grant
         mockMvc.perform(get("/api/v1/patient/summary")
                         .header("Authorization", "Bearer " + patJwt))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.patientId").value(realPatientId.toString()))
-                .andExpect(jsonPath("$.sessionCount").value(0));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("LEGACY_PATIENT_SUMMARY_DISABLED"));
 
         mockMvc.perform(post("/api/v1/patient/consent/withdraw")
                         .header("Authorization", "Bearer " + patJwt))

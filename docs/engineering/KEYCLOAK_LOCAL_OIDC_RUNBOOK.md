@@ -1,7 +1,7 @@
 # SOMNISENSE ADVANCED — Keycloak 26.8.2 Local OIDC & First-Admin Runbook
 
 > **Non-Clinical Research Prototype Disclaimer:** SOMNISENSE ADVANCED is strictly a non-clinical research platform prototype and is not cleared for clinical diagnosis or patient care.  
-> **Scope Boundary:** This runbook covers the local workstation `oidc-test` development profile and offline first-administrator bootstrap implemented in M3-B. It does **not** deploy hosted production infrastructure or PostgreSQL Row-Level Security (RLS / M3-C).
+> **Scope Boundary:** This runbook covers the local workstation `oidc-test` development profile and offline first-administrator bootstrap. PostgreSQL Row-Level Security (`V12`–`V25`, `29/29` `ENABLE+FORCE RLS`, `103` policies), clinical review/reporting (`P4`/`V21`–`V25`), and identity/authorization hardening (`P1.3`/`V15`–`V16`) are all implemented on the Release 1 technical baseline (see [`./verification/RELEASE_1_FINAL_TECHNICAL_ACCEPTANCE_REPORT.md`](./verification/RELEASE_1_FINAL_TECHNICAL_ACCEPTANCE_REPORT.md)). This runbook does **not** deploy hosted production infrastructure.
 
 ---
 
@@ -9,12 +9,13 @@
 
 | Service | Container Name | Image / Pinned Digest | Host Bind / Port | Memory Cap | Network |
 |---|---|---|---|---:|---|
-| Application DB | `somnisense-advanced-postgres` | `postgres:19.0-alpine3.23` | `127.0.0.1:5434` (Canonical `V12`; `.env.example` app default targets isolated `:5435` `V13` or disposable PG19 container) | Uncapped default | `somnisense_advanced_net` |
+| Application DB | Persistent UAT `somnisense-uat-pg19` (`V1`–`V25`) or disposable `-Mode smoke` (`V1`–`V25`) | `postgres:19.0-alpine3.23` | `127.0.0.1:5440` (`uat`) or dynamic loopback port (`smoke`) — **never** protected `:5434` (`V12`) / `:5435` (`V13`) | `256m` (both modes) | `bridge` / isolated |
 | Keycloak DB | `somnisense-keycloak-postgres` | `postgres:18-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411` | `expose: 5432` (no host port) | `256m` | `somnisense_keycloak_net` |
 | Identity Provider | `somnisense-keycloak` | `quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43` | `127.0.0.1:8180` | `1024m` (`-Xms256m -Xmx512m`) | `somnisense_keycloak_net` |
 | Spring Boot BFF | Host JVM (`local` profile) | Java `25` / Spring Boot `4.2.0` | `127.0.0.1:8081` | Host | Loopback |
 | React 19 SPA Proxy | Vite dev server | Node + Vite `8.x` | `127.0.0.1:5173` | Host | Loopback |
 
+- **Separation from Local Dev Auth:** Default `scripts/runtime/start-local.ps1` runs `--spring.profiles.active=local` with `SOMNISENSE_OIDC_ENABLED=false` (local role-minting auth only) and `SOMNISENSE_SIMULATOR_ENABLED=false`. When testing real SSO, explicitly run with `SOMNISENSE_OIDC_ENABLED=true`, `VITE_AUTH_MODE=bff-oidc`, and a disposable PostgreSQL 19 database migrated through **`V1`–`V25`**. Do **not** point ordinary application startup at protected `:5434`.
 - **GPU / RAM Co-Residency Guardrail:** `bootstrap-oidc-test.ps1` checks whether FastAPI GPU inference (`127.0.0.1:8090`) is listening before launching Keycloak + PostgreSQL 18 on single-host developer workstations. Stop inference (`:8090`) before launching `oidc-test` unless passing `-SkipGpuCheck` after confirming free memory.
 - **Zero Impact on Default `docker compose up -d postgres`:** Both `keycloak-postgres` and `keycloak` belong strictly to `profiles: ["oidc-test"]` and validate transient secrets at container entrypoint so normal `docker compose up -d postgres` never starts Keycloak or requires `KEYCLOAK_*` variables.
 - **Persistent Secret Exclusion:** `bootstrap-oidc-test.ps1` generates ephemeral `KEYCLOAK_DB_PASSWORD`, `KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD`, and `SOMNISENSE_OIDC_CLIENT_SECRET` only in memory for the active PowerShell session. Never write them into `.env`, Git, or logs.
@@ -26,13 +27,14 @@
 Run in an **interactive PowerShell session** (dot-sourced so the exported `OIDC_*` / `SOMNISENSE_OIDC_*` variables remain available in that parent shell for Spring Boot):
 
 ```powershell
-# 1. Ensure an authorized migrated PostgreSQL 19 container is running
-# (Canonical Compose PG19 is :5434; Stage 5 / local profile defaults to isolated :5435 or a disposable Testcontainer)
-docker compose up -d postgres
-
-# 2. Launch PostgreSQL 18 + Keycloak 26.8.2 and configure realm 'somnisense-research'
+# 1. Start Keycloak 26.8.2 + isolated PostgreSQL 18 (oidc-test profile ONLY — never starts :5434/:5435!)
 . .\infra\keycloak\bootstrap-oidc-test.ps1
+
+# 2. Launch SOMNISENSE ADVANCED against the persistent UAT (or disposable -Mode smoke) V1-V25 database in OIDC BFF mode
+.\scripts\runtime\start-local.ps1 -Mode uat -AuthMode oidc
 ```
+
+> **CRITICAL (DOC-01 / AUTH-01):** Do **NOT** run `docker compose up -d postgres` (`:5434` protected `V12`) or target `:5435` (`V13`) for Keycloak UAT testing. Always pair Keycloak `oidc-test` with the dedicated persistent UAT (`somnisense-uat-pg19`, `:5440`, `V1`–`V25`) or disposable smoke (`-Mode smoke`, `V1`–`V25`) PostgreSQL 19 instance managed by `scripts/runtime/start-local.ps1`.
 
 What [`bootstrap-oidc-test.ps1`](../../infra/keycloak/bootstrap-oidc-test.ps1) configures automatically:
 1. Starts `somnisense-keycloak-postgres` and synchronizes the transient `keycloak_db_user` password over local Unix socket.
@@ -97,8 +99,10 @@ Browser flow:
 # Confirm the user's exact Keycloak sub UUID in Keycloak first (without printing credentials):
 docker exec somnisense-keycloak /usr/bin/bash -c '<kcadm lookup for exact user id>'
 
-# Execute offline first-admin bootstrap (prompts for exact confirmation and migrator password if not in env):
+# Execute offline first-admin bootstrap against the persistent UAT (or explicit disposable) V1-V25 database — NEVER default protected :5434!
 .\infra\postgres\admin\Invoke-FirstSystemAdminBootstrap.ps1 `
+  -DbContainer "somnisense-uat-pg19" `
+  -DbName "somnisense_uat_db" `
   -OidcIssuer "http://127.0.0.1:8180/realms/somnisense-research" `
   -OidcSubject "<exact-keycloak-sub-uuid>" `
   -DisplayName "Initial System Administrator" `

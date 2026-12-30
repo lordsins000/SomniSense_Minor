@@ -170,16 +170,20 @@ class P2V14DurableRetrySchedulingIntegrationTest {
         UUID runId = UUID.randomUUID();
         String pseudo = "ADV_VFOUR_" + SEQ.incrementAndGet();
         TransactionTemplate tx = new TransactionTemplate(txManager);
+        if (createTenant) {
+            DbContextHolder.runWithContextVoid(
+                    DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "v14_admin",
+                            Set.of("ROLE_system_admin"), "somnisense-local-dev", "v14_admin"),
+                    () -> tx.executeWithoutResult(s -> jdbcTemplate.update(
+                            "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES (?, ?, ?, 'ACTIVE')",
+                            tenantId, "v14-" + tenantId.toString().substring(0, 8), "V14 Tenant"
+                    ))
+            );
+        }
         String[] modelInfo = DbContextHolder.runWithContext(
-                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "v14_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "v14_admin"),
+                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "v14_res",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "v14_res"),
                 () -> tx.execute(s -> {
-                    if (createTenant) {
-                        jdbcTemplate.update(
-                                "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES (?, ?, ?, 'ACTIVE')",
-                                tenantId, "v14-" + tenantId.toString().substring(0, 8), "V14 Tenant"
-                        );
-                    }
                     jdbcTemplate.update(
                             "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, ?, 'APSAA_V2', ?)",
                             patientId, pseudo, tenantId

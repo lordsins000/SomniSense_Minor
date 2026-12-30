@@ -45,8 +45,8 @@ export function ReviewerAssignmentsCard({
             <CardTitle>Reviewer Assignments</CardTitle>
           </div>
           <CardDescription>
-            Reviewer assignment management is restricted to the owning researcher or{' '}
-            <code>system_admin</code>.
+            Reviewer assignment management is restricted to the owning{' '}
+            <code>researcher_analyst</code>.
           </CardDescription>
         </CardHeader>
       </Card>
@@ -146,7 +146,7 @@ export function ReviewerAssignmentsCard({
             </CardDescription>
           </div>
           <Badge variant="neutral" mono>
-            Owner / system_admin
+            Session Owner
           </Badge>
         </div>
       </CardHeader>

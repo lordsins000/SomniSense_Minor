@@ -325,7 +325,7 @@ describe('M1-E automated axe-core WCAG 2.2 AA & form accessibility checks', () =
     });
     const { container, unmount } = render(<RouterProvider router={router} />);
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Welcome. Choose your portal.' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Sleep-study research, made clear.' })).toBeInTheDocument();
     await expectZeroAxeViolations(container);
 
     // Open the staff portal and verify aria-invalid + aria-describedby validation linkage.
@@ -384,17 +384,42 @@ describe('M1-E automated axe-core WCAG 2.2 AA & form accessibility checks', () =
       if (url === `/api/v1/sessions/${SESSION_UNFINALIZED_ID}`) {
         return Promise.resolve(jsonResponse(sessions[0]));
       }
+      if (url === `/api/v1/sessions/${SESSION_UNFINALIZED_ID}/assets`) {
+        return Promise.resolve(jsonResponse([]));
+      }
+      if (url === `/api/v1/sessions/${SESSION_UNFINALIZED_ID}/readiness`) {
+        return Promise.resolve(
+          jsonResponse({
+            sessionId: SESSION_UNFINALIZED_ID,
+            technicalReadinessStatus: 'INCOMPLETE',
+            lifecycleStatus: 'CREATED',
+            clinicalWorkflowStatus: 'DRAFT',
+            canSubmitForProcessing: false,
+            activeModelTag: 'p6b_multimodal_v1',
+            runtimeBundleVerified: true,
+            runtimeBundleNote: 'Ready',
+            modalities: [],
+            currentAssets: [],
+            pendingMappingAssets: [],
+            crossFileAlignmentStatus: 'UNKNOWN',
+            crossFileAlignmentNote: 'No assets',
+            missingRequiredChannels: [],
+            findings: [],
+            disclaimer: 'NON_CLINICAL_RESEARCH_PROTOTYPE_ONLY',
+          }),
+        );
+      }
       return Promise.resolve(jsonResponse({}, 404));
     });
 
     const user = userEvent.setup();
     const { container } = await signInAsResearcher(user, '/recordings');
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Recordings' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Studies & Uploads' })).toBeInTheDocument();
     await expectZeroAxeViolations(container);
 
     // Trigger CreateSessionDialog validation and assert aria-describedby linkage
-    await user.click(screen.getByRole('button', { name: 'New Session' }));
+    await user.click(screen.getByRole('button', { name: 'New Study' }));
     const createDialog = await screen.findByRole('dialog');
     await user.click(within(createDialog).getByRole('button', { name: 'Create Session' }));
 
@@ -412,11 +437,13 @@ describe('M1-E automated axe-core WCAG 2.2 AA & form accessibility checks', () =
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     // Open unfinalized RecordingDetailPage and verify preflight error aria-describedby
-    await user.click(screen.getByRole('link', { name: /Inspect Session/ }));
+    await user.click(screen.getByRole('link', { name: /Open Study/ }));
     expect(
-      await screen.findByRole('heading', { level: 2, name: 'Session Metadata & Alignment' }, { timeout: 4000 }),
+      await screen.findByRole('heading', { level: 1, name: 'ADV_SIM_0200' }, { timeout: 4000 }),
     ).toBeInTheDocument();
 
+    // Expand collapsed legacy pre-P2 compatibility panel to verify StreamAssetCard preflight aria-describedby
+    await user.click(screen.getByText(/Legacy single-stream uploads/i));
     const csvInput = screen.getByLabelText('Select SPO2_1HZ_CSV file');
     const badFile = new File(['bad'], 'not_a_csv.txt', { type: 'text/plain' });
     fireEvent.change(csvInput, { target: { files: [badFile] } });
@@ -454,6 +481,9 @@ describe('M1-E automated axe-core WCAG 2.2 AA & form accessibility checks', () =
       }
       if (url === `/api/v1/sessions/${SESSION_ID}`) {
         return Promise.resolve(jsonResponse(finalizedSession));
+      }
+      if (url === `/api/v1/sessions/${SESSION_ID}/assets`) {
+        return Promise.resolve(jsonResponse([]));
       }
       if (url === `/api/v1/sessions/${SESSION_ID}/simulator/playbacks` && method === 'POST') {
         return Promise.resolve(jsonResponse(playback, 201));
@@ -503,7 +533,7 @@ describe('M1-E automated axe-core WCAG 2.2 AA & form accessibility checks', () =
 
     // Signal Quality
     const nav = screen.getByRole('navigation', { name: 'Primary workspace navigation' });
-    await user.click(within(nav).getByRole('link', { name: /Signal Quality/ }));
+    await user.click(within(nav).getByRole('link', { name: /Recording Quality/ }));
     expect(
       await screen.findByRole('heading', { level: 1, name: 'Signal Quality Assessment' }, { timeout: 4000 }),
     ).toBeInTheDocument();
@@ -511,7 +541,7 @@ describe('M1-E automated axe-core WCAG 2.2 AA & form accessibility checks', () =
     await expectZeroAxeViolations(container);
 
     // Inference Runs + Confirm Dialog
-    await user.click(within(nav).getByRole('link', { name: /Inference Runs/ }));
+    await user.click(within(nav).getByRole('link', { name: /Processing Status/ }));
     expect(
       await screen.findByRole('heading', { level: 1, name: 'AI Inference Runs & Predictions' }, { timeout: 4000 }),
     ).toBeInTheDocument();
@@ -524,7 +554,7 @@ describe('M1-E automated axe-core WCAG 2.2 AA & form accessibility checks', () =
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     // Event Analysis (Synchronized Timeline SVG + Intervals Table + Detail Panel)
-    await user.click(within(nav).getByRole('link', { name: /Event Analysis/ }));
+    await user.click(within(nav).getByRole('link', { name: /Research Results/ }));
     expect(
       await screen.findByRole(
         'heading',

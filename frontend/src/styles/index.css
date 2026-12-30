@@ -21,6 +21,13 @@
     line-height: 1.5;
   }
 
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display-stack);
+    letter-spacing: -0.02em;
+  }
+
   *,
   *::before,
   *::after {
@@ -44,6 +51,28 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Subtle atmospheric hero backdrop for portal entry & dashboard headers */
+.ss-hero-surface {
+  background-image:
+    radial-gradient(ellipse 65% 55% at 0% 0%, color-mix(in srgb, var(--accent-primary) 9%, transparent), transparent 65%),
+    radial-gradient(ellipse 55% 45% at 100% 100%, color-mix(in srgb, var(--success-accent) 7%, transparent), transparent 60%);
+}
+
+@keyframes ss-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ss-fade-in {
+  animation: ss-fade-up var(--duration-normal) var(--ease-standard) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -52,5 +81,8 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  .ss-fade-in {
+    animation: none !important;
   }
 }

@@ -109,7 +109,7 @@ public class LocalFilesystemBlobStorageAdapter implements BlobStoragePort {
         } catch (ApiExceptions.ApiProblemException ex) {
             throw ex;
         } catch (IOException ex) {
-            throw new ApiExceptions.StorageFailureException("Failed to stage stream asset securely.");
+            throw new ApiExceptions.StorageFailureException("Failed to stage stream asset securely.", ex);
         } finally {
             if (operationalMetrics != null) operationalMetrics.storage("stage", java.time.Duration.ofNanos(System.nanoTime() - started), total, success);
             if (!handedOff && tmp != null) {
@@ -137,7 +137,7 @@ public class LocalFilesystemBlobStorageAdapter implements BlobStoragePort {
         } catch (ApiExceptions.ApiProblemException ex) {
             throw ex;
         } catch (IOException ex) {
-            throw new ApiExceptions.StorageFailureException("Failed to commit validated stream asset.");
+            throw new ApiExceptions.StorageFailureException("Failed to commit validated stream asset.", ex);
         } finally {
             if (operationalMetrics != null) operationalMetrics.storage("commit", java.time.Duration.ofNanos(System.nanoTime() - started), staged == null ? 0L : staged.byteSize(), success);
         }
@@ -188,7 +188,7 @@ public class LocalFilesystemBlobStorageAdapter implements BlobStoragePort {
             moveAtomically(source, target);
             success = true;
         } catch (IOException ex) {
-            throw new ApiExceptions.StorageFailureException("Failed to promote verified artifact into canonical location.");
+            throw new ApiExceptions.StorageFailureException("Failed to promote verified artifact into canonical location.", ex);
         } finally {
             if (operationalMetrics != null) operationalMetrics.storage("promote", java.time.Duration.ofNanos(System.nanoTime() - started), 0L, success);
         }
@@ -242,7 +242,7 @@ public class LocalFilesystemBlobStorageAdapter implements BlobStoragePort {
             success = true;
             return stream;
         } catch (IOException ex) {
-            throw new ApiExceptions.StorageFailureException("Unable to open verified stream asset.");
+            throw new ApiExceptions.StorageFailureException("Unable to open verified stream asset.", ex);
         } finally {
             if (operationalMetrics != null) operationalMetrics.storage("read", java.time.Duration.ofNanos(System.nanoTime() - started), 0L, success);
         }
@@ -301,7 +301,7 @@ public class LocalFilesystemBlobStorageAdapter implements BlobStoragePort {
                 rejectAnySymlinkBetweenRootAnd(resolved.getParent());
             }
         } catch (IOException ex) {
-            throw new ApiExceptions.StorageFailureException("Failed to verify storage path containment.");
+            throw new ApiExceptions.StorageFailureException("Failed to verify storage path containment.", ex);
         }
         if (Files.isSymbolicLink(resolved)) {
             throw new ApiExceptions.InvalidStreamException("Symlink targets are prohibited in storage.");

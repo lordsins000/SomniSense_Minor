@@ -1,6 +1,6 @@
 """Read-only streaming reader and strictly causal 3 Hz -> 1 Hz preprocessor for APSAA v2.0.
 
-Streams directly from ``I:\\SOMNISENSE_ADVANCED_DATA\\APSAA.zip`` without
+Streams directly from ``<SOMNISENSE_DATASETS_ROOT>/APSAA.zip`` without
 extracting the raw archive, maps raw folder IDs to deterministic pseudonyms
 (``ADV_APSAA_0001``..``ADV_APSAA_0032``) held strictly outside Git, performs
 strictly causal anti-aliased decimation (0.0 s lookahead), and constructs

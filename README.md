@@ -4,8 +4,8 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Java%2025%20%7C%20Spring%20Boot%204.2.0-1f6feb.svg)](#technology-stack)
 [![AI Runtime](https://img.shields.io/badge/AI%20Runtime-Python%203.12%20%7C%20FastAPI%20%7C%20PyTorch%202.11-0e8a16.svg)](#aiml-multimodal-fusion--calibration)
-[![Database](https://img.shields.io/badge/PostgreSQL%2019-Flyway%20V1--V14%20%7C%2023%20FORCE%20RLS-336791.svg)](#security--reliability-architecture)
-[![Baseline](https://img.shields.io/badge/P2%20Reliability-PASS%20WITH%20CONDITIONS-f59e0b.svg)](#current-project-status-p2-mainline)
+[![Database](https://img.shields.io/badge/PostgreSQL%2019-Flyway%20V1--V25%20%7C%2029%20FORCE%20RLS-336791.svg)](#security--reliability-architecture)
+[![Baseline](https://img.shields.io/badge/Historical%20P2--QF%20(V1--V14)-PASS%20WITH%20CONDITIONS-f59e0b.svg)](#current-project-status)
 [![Scope](https://img.shields.io/badge/Scope-Non--Clinical%20Research%20Prototype-b91c1c.svg)](#non-clinical-research-disclaimer)
 
 ---
@@ -25,11 +25,12 @@ Automated overnight respiratory event detection from ambient audio and periphera
 
 1. **Causal Dual-Modality Fusion:** Pairs 4,000 Hz PCM16 respiratory audio with 1 Hz SpO₂ without interpolation or future lookahead.
 2. **Trailing Signal Quality Gating (`SQE v1.0.1`):** Evaluates 24 trailing quality indicators across 1s, 30s, 60s, and 120s windows (`phase6b_qc_24_v1`) to enforce calibrated abstention on corrupted intervals (`R6` / `R7`).
-3. **Tenant-Isolated & Auditable Execution:** Enforces PostgreSQL 19 Row-Level Security (`FORCE RLS`) across 23 tables, single-GPU worker lease fencing, SHA-256 verified model bundles, and immutable artifact promotion before any inference result is queryable.
+3. **Tenant-Isolated & Auditable Execution:** Enforces PostgreSQL 19 Row-Level Security (`FORCE RLS`) across 29 tables, single-GPU worker lease fencing, SHA-256 verified model bundles, and immutable artifact promotion before any inference result is queryable.
 
 ### Project Scope: Software Minor Project vs. Planned Hardware Capstone
 
-- **Current Delivery (Minor Project — Software Only):** Complete backend API and OIDC BFF gateway (`backend/`), internal CUDA/CPU PyTorch inference service entrypoint (`inference_service/`), PostgreSQL 19 RLS + durable queue schema (`V1`–`V14`), architecture/security/QA documentation (`docs/`), and P1/P2 durability, recovery, and CI verification suites. Companion workspace modules — editable `src/somnisense_advanced/` Python DSP/model code (required by `inference_service/pyproject.toml`), `frontend` React 19 SPA, `simulator_service`, and frozen runtime model weights — reside outside this committed Git branch in the companion development workspace.
+- **Current Repository Baseline (Minor Project — Software Only):** Includes the Spring Boot backend API and OIDC BFF gateway (`backend/`), React 19 + TypeScript web application (`frontend/`), shared Python DSP/model package (`src/somnisense_advanced/`), FastAPI CUDA/CPU inference service (`inference_service/`), PostgreSQL 19 RLS and durable queue schema (`V1`–`V25`), automated tests (`tests/`), bootstrap and local runtime scripts (`scripts/`), infrastructure templates (`infra/`), CI workflows (`.github/workflows/`), optional playback simulator modules (`simulator/`, `simulator_service/`, disabled by default and **not** required for Release 1), and included project documentation (`docs/`, `_project_spec/`).
+- **Externally Provisioned Runtime Assets (Not in Git):** Frozen P6B model weights (`data/runtime_bundles/P6B_Hardened6B_DualPath_PlattCal_v1/`), localized research artifacts (`data/research_artifacts/`), localized datasets (`data/datasets/`), runtime databases/storage/logs, and secrets (`.env`) are excluded from Git (`/data/` is git-ignored). The source repository alone does not contain all runtime assets and is **not** immediately runnable from a fresh clone without external asset provisioning and local environment setup.
 - **Future Capstone Extensions (*Planned*):** Live embedded acoustic/SpO₂ hardware acquisition, hardware-in-the-loop edge streaming (`CONTRACT_B`), and multi-instance high-availability clustering remain **planned future work** and are not implemented in the current software prototype.
 
 ---
@@ -53,24 +54,33 @@ Automated overnight respiratory event detection from ambient audio and periphera
 
 ```mermaid
 flowchart LR
-    UI["Clients & Companion SPA\n(React 19 / REST Gateway Consumers)"] -->|"HTTPS / Cookie Session or Bearer JWT"| API["Spring Boot 4.2.0 Gateway & Worker\n(backend/ :8081 local | :8080 prod)"]
+    UI["Web Application\n(frontend/ — React 19 / TypeScript)"] -->|"HTTPS / Cookie Session or Bearer JWT"| API["Spring Boot 4.2.0 Gateway & Worker\n(backend/ :8081 local | :8080 prod)"]
     API -->|"OIDC PKCE S256 (Optional)"| IDP["External Identity Provider\n(Keycloak OIDC — PKCE BFF Supported)"]
-    API -->|"SQL + 6 Transaction GUCs (somnisense_app)"| PG["PostgreSQL 19\n(Flyway V1-V14 | 23 FORCE RLS Tables)"]
+    API -->|"SQL + 6 Transaction GUCs (somnisense_app)"| PG["PostgreSQL 19\n(Flyway V1-V25 | 29 FORCE RLS Tables)"]
     API -->|"Atomic /published/ Promotion"| STORE["Local Artifact & Stream Storage\n(SOMNISENSE_STORAGE_ROOT)"]
-    API -->|"X-Internal-Service-Token (Loopback / HTTPS)"| INF["FastAPI Inference Service\n(inference_service/ :8090 | --workers 1)"]
-    INF -->|"Lazy Manifest + SHA-256 Verify"| BUNDLE["Frozen Model Bundle\n(P6B_Hardened6B_DualPath_PlattCal_v1)"]
-    API -.->|"Fail-Closed Client (Optional Companion)"| SIM["Simulator Service\n(Companion Workspace :8091)"]
+    API -->|"X-Internal-Service-Token (Loopback / HTTPS)"| INF["FastAPI Inference Service\n(inference_service/ + src/somnisense_advanced/ :8090 | --workers 1)"]
+    INF -->|"Lazy Manifest + SHA-256 Verify"| BUNDLE["Externally Provisioned Model Bundle\n(data/runtime_bundles/P6B_Hardened6B_DualPath_PlattCal_v1)"]
+    API -.->|"Optional / Disabled by Default"| SIM["Optional Playback Simulator\n(simulator/ & simulator_service/ :8091)"]
 ```
 
-### Committed Repository Layout
+### Repository Layout
+
+The table below reflects the approved repository baseline indexed in [`GITHUB_PUBLICATION_MANIFEST.json`](docs/engineering/publication/GITHUB_PUBLICATION_MANIFEST.json) (excluding git-ignored `/data/`, local runtime state, and local backups/staging).
 
 | Path | Role & Contents |
 |---|---|
-| [`backend/`](backend/) | Java 25 / Spring Boot 4.2.0 gateway, REST controllers, Spring Security BFF/JWT filters, JPA entities, `V1`–`V14` Flyway SQL migrations, durable queue/GPU lease orchestration, and Maven test suites. |
-| [`inference_service/`](inference_service/) | Isolated Python 3.12 FastAPI inference service (`--workers 1`), bundle integrity verifier, causal `SQE v1.0.1` quality audit wrapper, CUDA/CPU inference engine, and pytest suites (imports companion `somnisense_advanced` package). |
-| [`.github/workflows/`](.github/workflows/) | Clean-runner GitHub Actions verification workflows (`p2-qf-verification.yml`, `p2-qe-verification.yml`, and P0/P1/P2 stage workflows) on Ubuntu PostgreSQL 19 (Testcontainers) and Windows. |
-| [`docs/`](docs/) | Architecture baseline, environment/security guide, local operations & Windows setup runbooks, baseline research charter/audits, P0 risk register, and P1/P2 QA qualification reports. |
-| [`.env.example`](.env.example) & [`pyproject.toml`](pyproject.toml) | Portable template configuration (`./data/*` relative roots, `SPRING_FLYWAY_ENABLED=false`) and base Python package dependencies (`uv.lock`). |
+| [`backend/`](backend/) | Java 25 / Spring Boot 4.2.0 gateway, REST controllers, Spring Security BFF/JWT filters, JPA entities, `V1`–`V25` Flyway SQL migrations, durable queue/GPU lease orchestration, and Maven test suites. |
+| [`frontend/`](frontend/) | React 19 + TypeScript + Vite web application, TanStack Query data layer, role-scoped workspaces, Vitest suites, and `package-lock.json`. |
+| [`src/somnisense_advanced/`](src/somnisense_advanced/) | Core Python DSP, causal audio/physiological feature extraction, quality gating (`SQE v1.0.1`), calibration, path resolution (`paths.py`), and dual-path fusion model package used by `inference_service/`. |
+| [`inference_service/`](inference_service/) | Isolated Python 3.12 FastAPI inference service (`--workers 1`), bundle integrity verifier, causal `SQE v1.0.1` quality audit wrapper, CUDA/CPU inference engine, `uv.lock`, and pytest suites. |
+| [`simulator/`](simulator/) & [`simulator_service/`](simulator_service/) | Optional playback simulator library and FastAPI wrapper (`uv.lock`). **Disabled by default and not required for Release 1**; no simulator development scope is implied. |
+| [`scripts/`](scripts/) | PowerShell bootstrap scripts (`scripts/bootstrap/`: `check-prerequisites.ps1`, `setup-project.ps1`, `verify-dependencies.ps1`) and runtime lifecycle utilities (`scripts/runtime/`: `start-local.ps1`, `stop-local.ps1`, `status-local.ps1`, `reset-uat.ps1`, `check-storage-integrity.ps1`, `check-project-independence.ps1`, `RuntimeCommon.psm1`). |
+| [`infra/`](infra/) | Keycloak OIDC test-realm bootstrap (`infra/keycloak/`) and PostgreSQL role/first-admin initialization scripts (`infra/postgres/`). |
+| [`tests/`](tests/) | Python data/phase/CI verification suites, runtime script tests (`RuntimeScripts.Tests.ps1`), and optional simulator tests. |
+| [`.github/workflows/`](.github/workflows/) | GitHub Actions verification workflows (`p2-qf-verification.yml`, `p2-qe-verification.yml`, and P0/P1/P2 stage workflows) on Ubuntu PostgreSQL 19 (Testcontainers) and Windows. |
+| [`docs/`](docs/) | Architecture baseline, database schema reference, engineering/independence/publication reports, security/QA documentation, and research guides (`docs/research/ML_TRAINING_AND_DATASET_DEMONSTRATION_GUIDE.md`). |
+| [`_project_spec/`](_project_spec/) | Included Phase 0 handoff specification archive and Phase 1 engineering execution plan. |
+| Root configuration | `.env.example`, `.gitattributes`, `.gitignore`, `.python-version`, `docker-compose.yml`, `pyproject.toml`, `uv.lock`, `AGENTS.md`, `AUDIT_REPORT.md`, and `README.md`. |
 
 ---
 
@@ -79,9 +89,12 @@ flowchart LR
 | Layer | Technologies & Verified Versions | Source |
 |---|---|---|
 | **Backend Gateway & Worker** | Java 25, Spring Boot `4.2.0`, Spring Security (OAuth2 Resource Server & Client, Spring Session JDBC), Spring Data JPA / Hibernate, Flyway PostgreSQL, springdoc-openapi `3.2.1` | [`backend/pom.xml`](backend/pom.xml) |
-| **Database & Isolation** | PostgreSQL `19` (`V1`–`V14` Flyway migrations, 23 `FORCE RLS` tables, `FOR UPDATE SKIP LOCKED`, advisory/lease fencing) | [`backend/src/main/resources/db/migration/`](backend/src/main/resources/db/migration/) |
+| **Database & Isolation** | PostgreSQL `19` (`V1`–`V25` Flyway migrations, 29 `FORCE RLS` tables, `FOR UPDATE SKIP LOCKED`, advisory/lease fencing) | [`backend/src/main/resources/db/migration/`](backend/src/main/resources/db/migration/) |
 | **Inference Microservice & Base Python** | Python `>=3.12,<3.13`, FastAPI (`>=0.115.0,<1.0.0`), Uvicorn (`>=0.32.0`), Pydantic (`>=2.9.0`), `httpx` (`>=0.27.0`), PyTorch `2.11.0` (`cu128` on Win/Linux, `cpu` on macOS), NumPy `>=2.0`, SciPy `>=1.14`, Pandas `>=2.2`, `pyedflib`, `soundfile`, `lxml`, `defusedxml` | [`inference_service/pyproject.toml`](inference_service/pyproject.toml), [`pyproject.toml`](pyproject.toml) |
-| **Companion Modules *(Outside Branch)*** | Editable `src/somnisense_advanced/` model/DSP package, frozen runtime model bundle weights, React `19` + TypeScript frontend SPA, and volatile Python playback `simulator_service` | Separate companion workspace modules |
+| **Frontend Web App** | React `19`, TypeScript, Vite, TanStack Query, Vitest | [`frontend/package.json`](frontend/package.json) |
+| **Core Python DSP & Models** | Python `>=3.12,<3.13` shared library (`src/somnisense_advanced/`): causal audio/SpO₂ features, `SQE v1.0.1`, calibration, dual-path fusion | [`pyproject.toml`](pyproject.toml), [`src/somnisense_advanced/`](src/somnisense_advanced/) |
+| **Optional Playback Simulator *(Not Required for Release 1)*** | Volatile Python playback library and FastAPI wrapper (disabled by default; not part of Release 1 runtime requirements) | [`simulator/`](simulator/), [`simulator_service/`](simulator_service/) |
+| **Externally Provisioned Runtime Assets *(Not in Git)*** | Frozen `P6B_Hardened6B_DualPath_PlattCal_v1` weights, `ASSET_MANIFEST_SHA256.json`, `DATASET_MANIFEST.json`, localized research artifacts/datasets under git-ignored `./data/` | See [Model and Dataset Provisioning](#model-and-dataset-provisioning) |
 
 ---
 
@@ -102,14 +115,25 @@ flowchart LR
 | **Causality Contract** | `CONTRACT_A_RETROSPECTIVE` (strictly causal trailing windows; no non-causal lookahead; missing SpO₂ preserved without interpolation) |
 | **Evaluation Cohort** | APSAA v2.0 retrospective sleep cohort (`N = 31` subjects, `4 / 31` meeting `<= 10/hr` false-alarm attainment per [`P0_MASTER_RISK_REGISTER.md`](docs/milestones/integration/P0_MASTER_RISK_REGISTER.md)); `SCIENCEDB_19070` excluded from cross-modal timeline inference |
 | **Signal Quality Gate** | `SQE v1.0.1` (`phase6b_qc_24_v1`): 24 causal trailing QC features across 1s, 30s, 60s, and 120s horizons (`R6` / `R7` gating) |
-| **Model & Calibration** | Bounded quality-aware dual-path fusion architecture with out-of-fold Platt scaling (`CALIBRATED_TRAIN_ONLY`); full Phase 5/6 experimental reports live in the companion research workspace |
-| **Bundle Security** | `bundle_manifest.json` + 27-file SHA-256 integrity verification run lazily on `/internal/v1/health` & `/internal/v1/readiness` (cached) and prior to `/internal/v1/infer` (`weights_only=true`, `allow_pickle=false`) |
+| **Model & Calibration** | Bounded quality-aware dual-path fusion architecture with out-of-fold Platt scaling (`CALIBRATED_TRAIN_ONLY`); documentation and dataset demonstration guidance live in [`docs/research/`](docs/research/), while binary `experiment_outputs/` and non-private `manifests/` are externally provisioned under git-ignored `./data/research_artifacts/` |
+| **Bundle Security** | `bundle_manifest.json` + 27-file SHA-256 integrity verification (28 files total) run lazily on `/internal/v1/health` & `/internal/v1/readiness` (cached) and prior to `/internal/v1/infer` (`weights_only=true`, `allow_pickle=false`) |
+
+---
+
+## Model and Dataset Provisioning
+
+The source repository alone does **not** contain all runtime assets required to run live inference or pass dependency checks on a fresh clone (`/data/` is git-ignored):
+
+- **`P6B_Hardened6B_DualPath_PlattCal_v1` (distributed separately):** Frozen model weights and bundle files are **not** committed to Git. Provision the release archive externally into `data/runtime_bundles/P6B_Hardened6B_DualPath_PlattCal_v1/` (configured via `SOMNISENSE_RUNTIME_BUNDLES_ROOT`).
+- **`ASSET_MANIFEST_SHA256.json`:** Distributed alongside the external P6B release asset at `data/runtime_bundles/P6B_Hardened6B_DualPath_PlattCal_v1/ASSET_MANIFEST_SHA256.json` for per-file SHA-256 integrity and `weights_only=True` verification.
+- **`DATASET_MANIFEST.json` and documented dataset assets:** Expected at `data/datasets/DATASET_MANIFEST.json` for externally licensed provisioning (e.g., `UCDDB` pilot under `ODC-By v1.0`, `OSASUD` non-pickle NPZ under `CC0`). Large or restricted upstream archives (`ScienceDB_19070.zip`, `APSAA.zip`, `dataset_OSAS.pickle`) and private pseudonym maps (`*_PRIVATE.json`) are **never** committed to Git.
+- **Fresh-clone verification note:** `scripts/bootstrap/verify-dependencies.ps1` cannot pass on a fresh clone until these external assets are provisioned locally. See [`GITHUB_ARTIFACT_PROVISIONING_GUIDE.md`](docs/engineering/independence/GITHUB_ARTIFACT_PROVISIONING_GUIDE.md) and [`GITHUB_PUBLICATION_MANIFEST.json`](docs/engineering/publication/GITHUB_PUBLICATION_MANIFEST.json) for full provisioning details.
 
 ---
 
 ## Security & Reliability Architecture
 
-- **PostgreSQL 19 Row-Level Security (`V12`–`V14`):** All `23` application tables enable `FORCE ROW LEVEL SECURITY` with fail-closed `TenantContextJpaTransactionManager` transaction-local GUC binding; the application runtime role (`somnisense_app`) is least-privilege and non-superuser, separate from schema migration ownership (`somnisense_migrator`).
+- **PostgreSQL 19 Row-Level Security (`V12`–`V25`):** All `29` application tables enable `FORCE ROW LEVEL SECURITY` with fail-closed `TenantContextJpaTransactionManager` transaction-local GUC binding; the application runtime role (`somnisense_app`) is least-privilege and non-superuser, separate from schema migration ownership (`somnisense_migrator`).
 - **Database Startup Safety (`P1`):** `DatabaseStartupSafetyValidator` aborts startup prior to singleton initialization if `local` and `prod` profiles co-activate, if Flyway is enabled on protected local integration targets, or if runtime startup targets a protected canonical database port.
 - **Filesystem & Path Hardening:** `LocalFilesystemBlobStorageAdapter` and Python storage handlers enforce `Path` containment and reject traversal (`..`), URI schemes, symlinks, NTFS junctions, and reparse points across Windows and Linux (`SecurityConfigFailClosedTest`, `FilesystemBlobStorageContractTest`).
 - **P2 Reliability Programme Controls:**
@@ -128,8 +152,8 @@ flowchart LR
 
 - **Java 25** (Eclipse Temurin JDK 25) and Maven Wrapper (`backend/mvnw` / `backend/mvnw.cmd`)
 - **Python 3.12** and [`uv`](https://docs.astral.sh/uv/)
-- **PostgreSQL 19** (dedicated local integration instance migrated to `V14` via `somnisense_migrator` prior to app startup)
-- **Companion Workspace Dependencies (for Live Inference):** Editable `src/somnisense_advanced/` at the repository root and verified runtime bundle directory placed under `SOMNISENSE_RUNTIME_BUNDLES_ROOT` (`./data/runtime_bundles/P6B_Hardened6B_DualPath_PlattCal_v1`)
+- **PostgreSQL 19** (dedicated local integration instance migrated to `V25` via `somnisense_migrator` prior to app startup)
+- **Externally Provisioned Assets (for Live Inference & Full Verification):** `src/somnisense_advanced/` is included in this repository. However, the frozen P6B runtime bundle (`./data/runtime_bundles/P6B_Hardened6B_DualPath_PlattCal_v1/` with `ASSET_MANIFEST_SHA256.json`) and documented dataset assets (`./data/datasets/DATASET_MANIFEST.json`) must be provisioned externally before live inference or `scripts/bootstrap/verify-dependencies.ps1` can pass.
 
 ### 2. Configure Portable Environment Variables
 
@@ -142,14 +166,16 @@ cp .env.example .env
 Keep fail-closed defaults in `.env` at rest:
 - `SPRING_FLYWAY_ENABLED=false`
 - `SOMNISENSE_INFERENCE_ENABLED=false`
-- `SOMNISENSE_STORAGE_ROOT=./data/app_storage`
+- `SOMNISENSE_DATASETS_ROOT=./data/datasets`
+- `SOMNISENSE_RESEARCH_ARTIFACTS_ROOT=./data/research_artifacts`
+- `SOMNISENSE_STORAGE_ROOT=./data/local_runtime/app_storage`
 - `SOMNISENSE_RUNTIME_BUNDLES_ROOT=./data/runtime_bundles`
 
 > **Never commit `.env`, database passwords, JWT signing keys, or `X-Internal-Service-Token` values.** Internal tokens (`>= 16` chars) must be generated ephemerally in your current shell session rather than stored on disk.
 
-### 3. Run the Inference Service (`127.0.0.1:8090`, `--workers 1`, Requires Companion Package)
+### 3. Run the Inference Service (`127.0.0.1:8090`, `--workers 1`, Requires Provisioned Bundle)
 
-When `src/somnisense_advanced/` and the runtime bundle are present in the workspace:
+`src/somnisense_advanced/` is included in the repository. Once the Python `.venv` is synced and the external P6B runtime bundle is provisioned under `SOMNISENSE_RUNTIME_BUNDLES_ROOT`:
 
 ```bash
 cd inference_service
@@ -188,25 +214,39 @@ For full local startup order, fail-closed security flags, and Windows 11 develop
 
 ## Testing & CI Verification Matrix
 
-Clean-runner verification is automated in [`.github/workflows/p2-qf-verification.yml`](.github/workflows/p2-qf-verification.yml):
+The table below preserves the **historical `P2-QF` CI verification results** recorded in [`.github/workflows/p2-qf-verification.yml`](.github/workflows/p2-qf-verification.yml) and [`P2_QF_FINAL_REGRESSION_AND_ACCEPTANCE_REPORT.md`](docs/quality_assurance/P2_QF_FINAL_REGRESSION_AND_ACCEPTANCE_REPORT.md). Those figures apply to the **historical `V1`–`V14` / 23-table `FORCE RLS` baseline** and are **not** a full `V1`–`V25` verification result.
 
-| Suite / Environment | Scope Covered | Verified Baseline (`P2-QF`) |
+| Suite / Environment | Scope Covered | Historical Baseline (`P2-QF`, `V1`–`V14`) |
 |---|---|---|
-| **Ubuntu PostgreSQL 19 (Testcontainers `postgres:19.0-alpine3.23`)** | Full V1–V14 migrations, 23-table `FORCE RLS`, durable queue/fencing (`SKIP LOCKED`), V14 `next_attempt_at`, P2-QD recovery, P0 NEW-9 coalescing, patient portal isolation, admin governance, storage durability | **31 / 31 test suites** (`165 / 165` tests pass, `0` skipped) |
+| **Ubuntu PostgreSQL 19 (Testcontainers `postgres:19.0-alpine3.23`)** | Historical V1–V14 migrations, 23-table `FORCE RLS`, durable queue/fencing (`SKIP LOCKED`), V14 `next_attempt_at`, P2-QD recovery, P0 NEW-9 coalescing, patient portal isolation, admin governance, storage durability | **31 / 31 test suites** (`165 / 165` tests pass, `0` skipped) |
 | **Windows Server Runner (Java 25 / Maven 3.9.16)** | Non-Docker unit, storage path containment (`SecurityConfigFailClosedTest`, `FilesystemBlobStorageContractTest`), startup validation, retry policy, coalescing & recovery unit suites | **15 / 15 test suites** (`100 / 100` tests pass, `0` skipped) |
-| **Internal Inference Service (`pytest`)** | Causal QC, audio safety & `6,144 MiB` lease, GPU admission & fencing (`gpu_admission.py`), SHA-256 bundle integrity (requires companion `src/somnisense_advanced/` & runtime bundle) | Offline pytest suite in [`inference_service/tests/`](inference_service/tests/) |
+| **Internal Inference Service (`pytest`)** | Causal QC, audio safety & `6,144 MiB` lease, GPU admission & fencing (`gpu_admission.py`), SHA-256 bundle integrity (`src/somnisense_advanced/` is included in-repo; live bundle tests require the externally provisioned P6B bundle) | Offline pytest suite in [`inference_service/tests/`](inference_service/tests/) |
 
 > Note: `7` legacy pre-V12 Testcontainers integration test classes (`15` historical pre-V12/pre-D2 cases, some also invoking local Python `.venv`/runtime bundles) expect unbound JDBC/JPA execution without explicit GUC binding and remain excluded from the V12+ post-RLS matrix per [`P2_QF_FINAL_REGRESSION_AND_ACCEPTANCE_REPORT.md`](docs/quality_assurance/P2_QF_FINAL_REGRESSION_AND_ACCEPTANCE_REPORT.md).
 
 ---
 
-## Current Project Status (P2 Mainline)
+## Current Project Status
 
-- **P2 Reliability & Integration Closure:** **`PASS WITH CONDITIONS`** — P1 startup safety, P2-QB retry policy, P2-QC child-crash qualification, V14 additive retry schema, P2-QD heartbeat & readiness recovery, P0 NEW-9 tenant drain coalescing, P2-QE consolidated failure matrix, and P2-QF full regression acceptance are integrated and verified across the P2 reliability baseline.
-- **Verified Conditions Carried Forward:**
-  1. Runtime retries remain gated (`PredictionRunEntity.maxAttempts = 1`); enabling automatic retries requires an authorized runtime policy flip.
-  2. Canonical local database cutover to `V13`/`V14` and multi-instance HA deployment remain separately gated outside this integration.
-  3. Companion workspace modules (`src/somnisense_advanced/`, `frontend`, `simulator_service`, and frozen runtime model weights) remain outside this committed branch.
+### Current Repository Baseline (`V1`–`V25`)
+
+- **Repository Baseline:** Contains `backend/` (Flyway `V1`–`V25`, `29 FORCE RLS` tables, sanitized `UNEXPECTED_HTTP_500` error diagnostics in `GlobalExceptionHandler`), `frontend/`, `src/somnisense_advanced/`, `inference_service/`, `tests/`, `scripts/`, `infra/`, `.github/workflows/`, optional `simulator/` and `simulator_service/` (disabled by default, not required for Release 1), `_project_spec/`, and included `docs/`.
+- **Local Workspace Independence Verdict:** `C_DRIVE_INDEPENDENT_WITH_RESEARCH_DATA_LIMITATIONS` (see [`FINAL_ACCEPTANCE_AND_PUBLICATION_READINESS_REPORT.md`](docs/engineering/independence/FINAL_ACCEPTANCE_AND_PUBLICATION_READINESS_REPORT.md)). This does **not** mean a fresh Git clone is runnable without external asset provisioning.
+- **Clinical Scope:** Remains strictly `NON_CLINICAL_RESEARCH_PROTOTYPE_ONLY`. No clinical validation has been performed.
+
+### Historical Milestone (`P2-QF`, `V1`–`V14`)
+
+- **Historical P2 Reliability & Integration Closure:** **`PASS WITH CONDITIONS`** on the earlier `V1`–`V14` / `23 FORCE RLS` baseline (P1 startup safety, P2-QB retry policy, P2-QC child-crash qualification, V14 additive retry schema, P2-QD heartbeat & readiness recovery, P0 NEW-9 tenant drain coalescing, P2-QE consolidated failure matrix, and P2-QF regression acceptance). These historical results are preserved for provenance and are **not** presented as current `V1`–`V25` verification results.
+
+### Outstanding Limitations & Acceptance Requirements
+
+1. **External Asset Provisioning Required:** Fresh clones lack git-ignored `/data/` assets (`P6B_Hardened6B_DualPath_PlattCal_v1`, `ASSET_MANIFEST_SHA256.json`, `DATASET_MANIFEST.json`, and documented dataset assets); `scripts/bootstrap/verify-dependencies.ps1` cannot pass until provisioned locally.
+2. **Project Lead UAT Pending:** Personal end-to-end user acceptance testing (UAT) by the Project Lead has not yet been completed or signed off.
+3. **Runtime Retry Gate:** `PredictionRunEntity.maxAttempts` remains **`1`** by default; automatic multi-attempt retries remain disabled at runtime until explicitly authorized.
+4. **Historical T1 HTTP `500`:** The `2026-12-28` T1 quality-check HTTP `500` root cause remains **`INCONCLUSIVE`** (sanitized structured diagnostics are now implemented for future occurrences).
+5. **Model Training Reproducibility:** Full train-from-scratch reproducibility is **not** established — top-level PyTorch training CLI runners/loops are missing and large raw cohorts (`ScienceDB_19070.zip`, `APSAA.zip`) are not localized in this repository (see [`ML_TRAINING_AND_DATASET_DEMONSTRATION_GUIDE.md`](docs/research/ML_TRAINING_AND_DATASET_DEMONSTRATION_GUIDE.md)).
+6. **Storage Integrity Script Scope:** `scripts/runtime/check-storage-integrity.ps1` currently supports `uat` and `smoke` modes only (not `local`).
+7. **Deployment & Clinical Boundaries:** Multi-instance HA deployment, live hardware streaming (`CONTRACT_B`), and clinical validation remain out of scope / not performed.
 
 ---
 

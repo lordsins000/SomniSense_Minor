@@ -662,14 +662,18 @@ describe('M1-D3 Simulator UI & Playback Controls (Mocked HTTP / jsdom)', () => {
       });
 
       // Navigate to Overview -> unmount releases active slot cleanly via DELETE
-      await user.click(screen.getByRole('link', { name: 'Overview' }));
+      await user.click(screen.getByRole('link', { name: 'Dashboard' }));
       await waitFor(() => {
-        expect(screen.getByRole('heading', { level: 1, name: /here’s your workspace/i })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { level: 1, name: /ready for your next study/i })).toBeInTheDocument();
         expect(deleteCount).toBe(1);
       });
 
       // Navigate back, re-init, then Sign Out -> clears local state cleanly without sending DELETE with cleared token
-      await user.click(screen.getByRole('link', { name: /Virtual Simulator/ }));
+      const advBtn = screen.getByRole('button', { name: /Advanced Tools/i });
+      if (advBtn.getAttribute('aria-expanded') !== 'true') {
+        await user.click(advBtn);
+      }
+      await user.click(screen.getByRole('link', { name: /Optional Simulator/ }));
       await user.click(await screen.findByRole('button', { name: 'Initialize Playback Slot' }));
       await waitFor(() => {
         expect(screen.getByText('Virtual Playback Transport')).toBeInTheDocument();
@@ -697,7 +701,17 @@ describe('M1-D3 Simulator UI & Playback Controls (Mocked HTTP / jsdom)', () => {
       await waitFor(() => {
         expect(screen.getByRole('heading', { level: 1, name: 'Role Access Restricted' })).toBeInTheDocument();
       });
-      expect(fetchSpy).not.toHaveBeenCalled();
+      // Only global header notifications badge may be queried for clinician_reviewer; zero simulator/session requests
+      const nonNotificationCalls = fetchSpy.mock.calls.filter(([url]) => {
+        const str = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+        try {
+          const parsed = new URL(str, 'http://localhost');
+          return !parsed.pathname.startsWith('/api/v1/notifications');
+        } catch {
+          return true;
+        }
+      });
+      expect(nonNotificationCalls).toHaveLength(0);
     } finally {
       fetchSpy.mockRestore();
     }

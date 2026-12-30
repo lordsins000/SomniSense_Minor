@@ -66,6 +66,27 @@ import tools.jackson.databind.ObjectMapper;
 @ActiveProfiles("local")
 class P1ContractRemediationIntegrationTest {
 
+    // Isolated test double strictly for C-01/C-05 contract remediation tests; does NOT claim real P6B runtime readiness.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.somnisense.advanced.service.ModelRuntimeReadinessService modelRuntimeReadinessService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void stubRuntimeReadinessForContractTest() {
+        org.mockito.Mockito.when(modelRuntimeReadinessService.evaluateReadiness()).thenReturn(
+                new com.somnisense.advanced.service.ModelRuntimeReadinessService.RuntimeReadinessResponse(
+                        true,
+                        com.somnisense.advanced.domain.DomainEnums.RuntimeReadinessStatus.READY,
+                        "P6B_Hardened6B_DualPath_PlattCal_v1",
+                        BUNDLE_SHA,
+                        "P6B_Hardened6B_DualPath_PlattCal_v1/bundle_manifest.json",
+                        true,
+                        true,
+                        true,
+                        "Isolated contract-remediation test double (no real P6B weights)."
+                )
+        );
+    }
+
     private static final String BUNDLE_SHA = "8c4b01697e95153748f55a6fc8c93f3fb1b5f14b391fb24a76343fa11eda7358";
     private static final String CAL_SHA = "30c8c8a2d3e16862e33d9e3729097e08c47bf70242481c8e56aca9e29fa7fd34";
     private static final String INF_TOKEN = "p1-remediation-internal-token-8090";
@@ -355,7 +376,7 @@ class P1ContractRemediationIntegrationTest {
                 postgres.getJdbcUrl(), "somnisense_migrator", "p1_test_mig_pwd")) {
             conn.setAutoCommit(false);
             try (PreparedStatement guc = conn.prepareStatement(
-                    "SELECT set_config('somnisense.tenant_id', ?, true), set_config('somnisense.actor_subject', 'p1_c02_researcher', true), set_config('somnisense.actor_roles', 'ROLE_system_admin', true)")) {
+                    "SELECT set_config('somnisense.tenant_id', ?, true), set_config('somnisense.actor_subject', 'p1_c02_researcher', true), set_config('somnisense.actor_roles', 'ROLE_researcher_analyst', true)")) {
                 guc.setString(1, IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString());
                 guc.execute();
             }

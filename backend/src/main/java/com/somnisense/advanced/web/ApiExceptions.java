@@ -17,6 +17,12 @@ public final class ApiExceptions {
             this.errorCode = errorCode;
         }
 
+        public ApiProblemException(HttpStatus status, String errorCode, String message, Throwable cause) {
+            super(message, cause);
+            this.status = status;
+            this.errorCode = errorCode;
+        }
+
         public HttpStatus getStatus() { return status; }
         public String getErrorCode() { return errorCode; }
     }
@@ -60,6 +66,10 @@ public final class ApiExceptions {
     public static class StorageFailureException extends ApiProblemException {
         public StorageFailureException(String message) {
             super(HttpStatus.INTERNAL_SERVER_ERROR, "STORAGE_IO_ERROR", message);
+        }
+
+        public StorageFailureException(String message, Throwable cause) {
+            super(HttpStatus.INTERNAL_SERVER_ERROR, "STORAGE_IO_ERROR", message, cause);
         }
     }
 

@@ -60,6 +60,27 @@ import tools.jackson.databind.ObjectMapper;
 @ActiveProfiles("local")
 class M1B2InferenceIntegrationTest {
 
+    // Isolated test double strictly for mock-server queue orchestration testing; does NOT claim real P6B runtime readiness.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.somnisense.advanced.service.ModelRuntimeReadinessService modelRuntimeReadinessService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void stubRuntimeReadinessForQueueOrchestration() {
+        org.mockito.Mockito.when(modelRuntimeReadinessService.evaluateReadiness()).thenReturn(
+                new com.somnisense.advanced.service.ModelRuntimeReadinessService.RuntimeReadinessResponse(
+                        true,
+                        com.somnisense.advanced.domain.DomainEnums.RuntimeReadinessStatus.READY,
+                        TEST_MODEL_TAG,
+                        TEST_BUNDLE_SHA,
+                        TEST_MODEL_TAG + "/bundle_manifest.json",
+                        true,
+                        true,
+                        true,
+                        "Isolated queue-orchestration test double (no real P6B weights)."
+                )
+        );
+    }
+
     private static final String TEST_INTERNAL_TOKEN = "test-internal-fastapi-secret-token-1234";
     private static final String TEST_MODEL_TAG = "P6B_Hardened6B_DualPath_PlattCal_v1";
     private static final String TEST_BUNDLE_SHA = "8c4b01697e95153748f55a6fc8c93f3fb1b5f14b391fb24a76343fa11eda7358";

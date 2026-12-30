@@ -1,60 +1,218 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { FileAudio, FileText, HeartHandshake, Settings, ShieldAlert } from 'lucide-react';
-import { useOwnPatientConsentQuery, useOwnPatientSummaryQuery } from '@/hooks';
+import { FileText, HeartHandshake, Lock, ShieldCheck, UserRound } from 'lucide-react';
+import { useOwnPatientConsentQuery } from '@/hooks';
+import { useOwnReleasedReportsQuery } from '@/hooks/useClinicalWorkflow';
 import { useAuth } from '@/lib/auth';
-import { PatientConsentCard, PatientSummarySection } from '@/components/portal';
+import { PatientConsentCard } from '@/components/portal';
+import { PatientReleasedReportsSection } from '@/components/portal/PatientReleasedReportsSection';
+import { cn } from '@/lib/cn';
 import { Button, Card, CardContent, StatusBadge } from '@/components/ui';
 
-type PortalTab = 'home' | 'recordings' | 'reports' | 'add' | 'account';
-const TABS: readonly { id: PortalTab; label: string; icon: typeof FileAudio }[] = [
+type PortalTab = 'home' | 'reports' | 'participation' | 'privacy';
+
+const TABS: readonly { id: PortalTab; label: string; icon: typeof HeartHandshake }[] = [
   { id: 'home', label: 'Home', icon: HeartHandshake },
-  { id: 'recordings', label: 'My recordings', icon: FileAudio },
-  { id: 'reports', label: 'My reports', icon: FileText },
-  { id: 'add', label: 'Add a recording', icon: FileAudio },
-  { id: 'account', label: 'My account', icon: Settings },
+  { id: 'reports', label: 'My Reports', icon: FileText },
+  { id: 'participation', label: 'My Participation', icon: UserRound },
+  { id: 'privacy', label: 'Consent & Privacy', icon: Lock },
 ];
 
 export function PatientPortalPage() {
-  const { hasRole } = useAuth();
+  const { session, hasRole } = useAuth();
   const [tab, setTab] = useState<PortalTab>('home');
   const isPatient = hasRole('patient');
   const consentQuery = useOwnPatientConsentQuery(isPatient);
   const consent = consentQuery.data;
-  const isSummaryAllowed = isPatient && consent?.linked === true && consent.effectiveStatus === 'GRANTED';
-  const summaryQuery = useOwnPatientSummaryQuery(isSummaryAllowed);
-  const showSummary = tab === 'home' || tab === 'recordings' || tab === 'reports';
+  const isAllowed = isPatient && consent?.linked === true && consent.effectiveStatus === 'GRANTED';
+  const reportsQuery = useOwnReleasedReportsQuery(isAllowed);
+  const releasedCount = Array.isArray(reportsQuery.data) ? reportsQuery.data.length : 0;
 
   return (
-    <div className="space-y-6">
-      <section className="rounded-2xl border border-border bg-panel p-5 sm:p-7">
+    <div className="ss-fade-in space-y-6">
+      <section className="ss-hero-surface rounded-2xl border border-border bg-panel p-5 shadow-xs sm:p-7">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2"><HeartHandshake className="size-5 text-accent" /><StatusBadge status="active" label="Participant portal" /></div>
-            <h1 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">Your research portal</h1>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-secondary">See recording summaries shared with your account and manage your sharing consent.</p>
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <span className="flex size-8 items-center justify-center rounded-lg bg-success-soft text-success">
+                <HeartHandshake className="size-4" aria-hidden="true" />
+              </span>
+              <StatusBadge status="active" label="Participant Portal" />
+            </div>
+            <h1 className="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+              Welcome back{session?.displayName ? `, ${session.displayName.split(' ')[0]}` : ''}.
+            </h1>
+            <p className="max-w-2xl text-sm leading-6 text-ink-secondary">
+              Access reports explicitly released to you by a reviewing doctor and manage your data-sharing consent at any time.
+            </p>
           </div>
-          <Button asChild variant="outline" size="sm"><Link to="/settings">Account details</Link></Button>
+          <Button asChild variant="outline" size="sm">
+            <Link to="/settings">My Profile</Link>
+          </Button>
         </div>
       </section>
 
-      <nav aria-label="Participant portal sections" className="flex gap-2 overflow-x-auto pb-1">
-        {TABS.map(({ id, label, icon: Icon }) => <Button key={id} variant={tab === id ? 'secondary' : 'ghost'} size="sm" className="min-h-11 shrink-0" aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}><Icon className="mr-1.5 size-4" />{label}</Button>)}
+      {/* Clean horizontal pill tab bar (never wraps icons above text) */}
+      <nav aria-label="Participant portal sections" className="flex flex-wrap gap-2 pb-1">
+        {TABS.map(({ id, label, icon: Icon }) => {
+          const active = tab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-current={active ? 'page' : undefined}
+              onClick={() => setTab(id)}
+              className={cn(
+                'inline-flex min-h-10 shrink-0 flex-row items-center gap-2 whitespace-nowrap rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors',
+                'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus',
+                active
+                  ? 'border-accent-border bg-accent-soft text-accent shadow-xs'
+                  : 'border-border bg-panel text-ink-secondary hover:bg-subtle hover:text-ink',
+              )}
+            >
+              <Icon className="size-4 shrink-0" aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
       </nav>
 
-      {tab === 'home' && <><Card><CardContent className="p-5"><h2 className="font-semibold">Welcome</h2><p className="mt-1 text-sm text-ink-secondary">Your recordings and reports appear here when your account is linked and sharing consent is active.</p></CardContent></Card><PatientConsentCard consent={consent} isLoading={consentQuery.isLoading} isFetching={consentQuery.isFetching} error={consentQuery.error} onRetry={() => void consentQuery.refetch()} /></>}
+      {tab === 'home' && (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Card>
+              <CardContent className="p-5">
+                <p className="text-xs font-medium text-ink-muted">Released reports</p>
+                <p className="mt-1.5 text-3xl font-semibold text-ink tabular-nums">
+                  {!isAllowed ? '—' : reportsQuery.isLoading ? '…' : reportsQuery.isError ? 'Unavailable' : releasedCount}
+                </p>
+                <p className="mt-1 text-xs text-ink-muted">Clinician-approved &amp; shared</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-5">
+                <p className="text-xs font-medium text-ink-muted">Sharing consent</p>
+                <div className="mt-2">
+                  <StatusBadge
+                    status={consent?.effectiveStatus === 'GRANTED' ? 'active' : 'warning'}
+                    label={consent?.effectiveStatus === 'GRANTED' ? 'Active' : consentQuery.isLoading ? 'Checking' : 'Not active'}
+                  />
+                </div>
+                <p className="mt-2 text-xs text-ink-muted">You can withdraw anytime</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-5">
+                <p className="text-xs font-medium text-ink-muted">Account link</p>
+                <div className="mt-2">
+                  <StatusBadge
+                    status={consent?.linked ? 'active' : 'planned'}
+                    label={consent?.linked ? 'Connected' : consentQuery.isLoading ? 'Checking' : 'Pending link'}
+                  />
+                </div>
+                <p className="mt-2 text-xs text-ink-muted">Managed by your study team</p>
+              </CardContent>
+            </Card>
+          </div>
 
-      {tab === 'add' && <Card><CardContent className="flex items-start gap-3 p-5"><FileAudio className="mt-0.5 size-5 shrink-0 text-ink-muted" /><div><h2 className="font-semibold">Recording upload is not available here</h2><p className="mt-1 text-sm leading-6 text-ink-secondary">Participant uploads are not supported by this portal. Please contact your study team to share a recording.</p></div></CardContent></Card>}
+          {!consentQuery.isLoading && !consentQuery.isError && !consent?.linked && (
+            <Card>
+              <CardContent className="flex items-start gap-3 p-5">
+                <Lock className="mt-0.5 size-5 shrink-0 text-status-warning-fg" aria-hidden="true" />
+                <div>
+                  <h2 className="text-base font-semibold text-ink">Portal account not yet linked</h2>
+                  <p className="mt-1 text-sm text-ink-secondary">
+                    Your administrator must link this sign-in to a participant record before reports and consent controls become available.
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
-      {tab === 'account' && <><PatientConsentCard consent={consent} isLoading={consentQuery.isLoading} isFetching={consentQuery.isFetching} error={consentQuery.error} onRetry={() => void consentQuery.refetch()} /><Card><CardContent className="flex items-center justify-between gap-4 p-5"><div><h2 className="font-semibold">Account information</h2><p className="mt-1 text-sm text-ink-secondary">Review the account information associated with your sign-in.</p></div><Button asChild variant="outline" size="sm"><Link to="/settings"><Settings className="mr-2 size-4" />Open account</Link></Button></CardContent></Card></>}
+          <Card>
+            <CardContent className="flex flex-wrap items-center justify-between gap-4 p-5">
+              <div>
+                <h2 className="text-base font-semibold text-ink">View your released reports</h2>
+                <p className="mt-1 text-sm text-ink-secondary">
+                  Only reports reviewed, approved, and explicitly released by a doctor appear in your portal. Unreviewed automated outputs are never shown here.
+                </p>
+              </div>
+              <Button variant="primary" size="sm" onClick={() => setTab('reports')}>
+                Open My Reports
+              </Button>
+            </CardContent>
+          </Card>
 
-      {showSummary && <>
-        {tab !== 'home' && <div><h2 className="text-lg font-semibold">{tab === 'recordings' ? 'My recordings' : 'My reports'}</h2><p className="mt-1 text-sm text-ink-muted">Information shared with your account by your study team.</p></div>}
-        {tab === 'home' && <div className="grid gap-3 sm:grid-cols-2"><Card><CardContent className="p-4"><p className="text-sm text-ink-muted">Recording summaries</p><p className="mt-1 text-2xl font-semibold">{summaryQuery.data?.sessionCount ?? '—'}</p></CardContent></Card><Card><CardContent className="p-4"><p className="text-sm text-ink-muted">Sharing consent</p><p className="mt-1"><StatusBadge status={consent?.effectiveStatus === 'GRANTED' ? 'active' : 'warning'} label={consent?.effectiveStatus === 'GRANTED' ? 'Active' : consentQuery.isLoading ? 'Checking' : 'Not active'} /></p></CardContent></Card></div>}
-        <PatientSummarySection linked={consent?.linked ?? false} effectiveConsentStatus={consent?.effectiveStatus} consentLoading={consentQuery.isLoading} consentError={consentQuery.error} summary={summaryQuery.data} isLoading={summaryQuery.isLoading} isFetching={summaryQuery.isFetching} error={summaryQuery.error} onRetry={() => void summaryQuery.refetch()} />
-      </>}
+          <PatientConsentCard
+            consent={consent}
+            isLoading={consentQuery.isLoading}
+            isFetching={consentQuery.isFetching}
+            error={consentQuery.error}
+            onRetry={() => void consentQuery.refetch()}
+          />
+        </div>
+      )}
 
-      <div role="note" className="flex items-start gap-2.5 rounded-md border border-status-warning-border bg-status-warning-bg px-4 py-3 text-xs text-status-warning-fg"><ShieldAlert className="mt-0.5 size-4 shrink-0" /><p className="leading-relaxed"><strong>Research information only.</strong> This portal does not provide medical advice, diagnosis, or emergency services. Do not use research summaries to make medical decisions.</p></div>
+      {tab === 'reports' && (
+        <PatientReleasedReportsSection
+          enabled={isAllowed}
+          linked={consent?.linked ?? false}
+          effectiveConsentStatus={consent?.effectiveStatus}
+          consentLoading={consentQuery.isLoading}
+          consentError={consentQuery.isError}
+        />
+      )}
+
+      {tab === 'participation' && (
+        <div className="space-y-4">
+          <Card>
+            <CardContent className="space-y-3 p-5">
+              <h2 className="text-base font-semibold text-ink">My Research Participation</h2>
+              <p className="text-sm leading-6 text-ink-secondary">
+                Your recordings are uploaded and verified by your authorized study team. After a reviewing doctor finishes their evaluation, released reports appear automatically under <strong>My Reports</strong>.
+              </p>
+              <dl className="grid gap-3 border-t border-border pt-3 text-xs sm:grid-cols-2">
+                <div>
+                  <dt className="text-ink-muted">Portal Account Link</dt>
+                  <dd className="mt-1 font-medium text-ink">{consent?.linked ? 'Connected to research record' : 'Not yet linked'}</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-muted">Active Sharing Consent</dt>
+                  <dd className="mt-1 font-medium text-ink">{consent?.effectiveStatus === 'GRANTED' ? 'Granted (active)' : 'Not active'}</dd>
+                </div>
+              </dl>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="flex flex-wrap items-center justify-between gap-4 p-5">
+              <div>
+                <h2 className="font-semibold text-ink">Profile &amp; Account Identity</h2>
+                <p className="mt-1 text-sm text-ink-secondary">Review the sign-in details connected to your participant account.</p>
+              </div>
+              <Button asChild variant="outline" size="sm">
+                <Link to="/settings">View My Profile</Link>
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {tab === 'privacy' && (
+        <PatientConsentCard
+          consent={consent}
+          isLoading={consentQuery.isLoading}
+          isFetching={consentQuery.isFetching}
+          error={consentQuery.error}
+          onRetry={() => void consentQuery.refetch()}
+        />
+      )}
+
+      <div role="note" className="flex items-start gap-2.5 rounded-lg border border-border bg-subtle px-4 py-3 text-xs text-ink-secondary">
+        <ShieldCheck className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden="true" />
+        <p className="leading-relaxed">
+          <strong>Non-clinical research information.</strong> This portal does not provide medical advice, diagnosis, or emergency services. Please contact a qualified healthcare professional for medical decisions.
+        </p>
+      </div>
     </div>
   );
 }

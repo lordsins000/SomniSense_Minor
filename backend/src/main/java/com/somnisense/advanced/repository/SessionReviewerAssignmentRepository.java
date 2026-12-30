@@ -11,6 +11,6 @@ public interface SessionReviewerAssignmentRepository extends JpaRepository<Sessi
     boolean existsBySession_SessionIdAndReviewerSubject(UUID sessionId, String reviewerSubject);
     Optional<SessionReviewerAssignmentEntity> findBySession_SessionIdAndReviewerSubject(UUID sessionId, String reviewerSubject);
 
-    @Query("SELECT a FROM SessionReviewerAssignmentEntity a JOIN FETCH a.session s JOIN FETCH s.patient p ORDER BY a.assignedAt DESC")
+    @Query("SELECT a FROM SessionReviewerAssignmentEntity a JOIN FETCH a.session s ORDER BY a.assignedAt DESC")
     List<SessionReviewerAssignmentEntity> findAllWithSessionOrderByAssignedAtDesc();
 }

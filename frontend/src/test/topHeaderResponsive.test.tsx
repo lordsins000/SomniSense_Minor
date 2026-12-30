@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { AuthContext, type AuthContextValue } from '@/lib/auth';
 import { TopHeader } from '@/components/layout/TopHeader';
 import { TooltipProvider } from '@/components/ui';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 function makeAuthContext(
   status: AuthContextValue['status'],
@@ -27,7 +28,9 @@ function makeAuthContext(
     terminationReason: null,
     authMode: 'local-dev',
     authModeLabel: 'Local Dev Auth',
-    apiClient: {} as AuthContextValue['apiClient'],
+    apiClient: {
+      get: vi.fn().mockResolvedValue({ unreadCount: 0 }),
+    } as unknown as AuthContextValue['apiClient'],
     activeTenantId: null,
     setActiveTenantId: vi.fn(),
     signInWithLocalDev: vi.fn().mockResolvedValue(true),
@@ -41,21 +44,24 @@ function makeAuthContext(
 }
 
 function renderHeader(auth: AuthContextValue, onOpenMobileNav = vi.fn(), onToggleTheme = vi.fn()) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return {
     onOpenMobileNav,
     onToggleTheme,
     ...render(
-      <TooltipProvider>
-        <AuthContext.Provider value={auth}>
-          <TopHeader
-            pageTitle="Recordings"
-            sectionLabel="Ingest"
-            onOpenMobileNav={onOpenMobileNav}
-            theme="light"
-            onToggleTheme={onToggleTheme}
-          />
-        </AuthContext.Provider>
-      </TooltipProvider>,
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <AuthContext.Provider value={auth}>
+            <TopHeader
+              pageTitle="Recordings"
+              sectionLabel="Ingest"
+              onOpenMobileNav={onOpenMobileNav}
+              theme="light"
+              onToggleTheme={onToggleTheme}
+            />
+          </AuthContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>,
     ),
   };
 }

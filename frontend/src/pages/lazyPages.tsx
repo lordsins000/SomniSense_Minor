@@ -114,3 +114,19 @@ export const LazyPatientPortalPage = createLazyRouteComponent(
     })),
   'Patient Portal',
 );
+
+export const LazyClinicalReviewQueuePage = createLazyRouteComponent(
+  () =>
+    import('@/pages/clinical/ClinicalReviewQueuePage').then((m) => ({
+      default: m.ClinicalReviewQueuePage,
+    })),
+  'Clinical Review Queue',
+);
+
+export const LazyClinicalStudyReviewPage = createLazyRouteComponent(
+  () =>
+    import('@/pages/clinical/ClinicalStudyReviewPage').then((m) => ({
+      default: m.ClinicalStudyReviewPage,
+    })),
+  'Clinical Study Review',
+);

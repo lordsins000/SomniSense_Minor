@@ -10,10 +10,12 @@ import type {
 } from '@/types/api';
 import { ApiClient, ApiClientError } from '@/lib/api';
 import {
+  computeRolesForTenant,
   createBffOidcAuthAdapter,
   createLocalDevAuthAdapter,
   createOidcUnconfiguredAdapter,
   resolveAuthMode,
+  resolveDefaultActiveTenantId,
   type AuthAdapter,
 } from './authAdapter';
 import { AuthContext, type AuthContextValue } from './authContext';
@@ -95,17 +97,48 @@ export function AuthProvider({
   const [terminationReason, setTerminationReason] = useState<AuthTerminationReason | null>(null);
   const [activeTenantId, setActiveTenantIdState] = useState<string | null>(null);
 
+  const effectiveSession = useMemo<AuthSession | null>(() => {
+    if (session === null) {
+      return null;
+    }
+    if (session.platformRoles === undefined || session.tenantMemberships === undefined) {
+      return session;
+    }
+    return {
+      ...session,
+      roles: computeRolesForTenant(
+        {
+          accountStatus: session.accountStatus ?? 'ACTIVE',
+          platformRoles: session.platformRoles,
+          tenantMemberships: session.tenantMemberships,
+        },
+        activeTenantId,
+      ),
+    };
+  }, [activeTenantId, session]);
+
   const setActiveTenantId = useCallback(
     (nextTenantId: string | null) => {
       const normalized = nextTenantId && nextTenantId.trim().length > 0 ? nextTenantId.trim() : null;
+      if (normalized !== null && session?.tenantMemberships !== undefined) {
+        const isPlatformAdmin = session.platformRoles?.includes('system_admin') ?? false;
+        const isActiveMember = session.tenantMemberships.some(
+          (m) => m.membershipStatus === 'ACTIVE' && m.tenantId === normalized,
+        );
+        if (!isPlatformAdmin && !isActiveMember) {
+          return;
+        }
+      }
       if (tenantStore.get() === normalized) {
         return;
       }
       tenantStore.set(normalized);
       setActiveTenantIdState(normalized);
-      void queryClient.invalidateQueries();
+      // Cancel in-flight queries and remove cache so prior tenant data never repopulates across tenant switches.
+      void queryClient.cancelQueries();
+      queryClient.removeQueries();
     },
-    [queryClient, tenantStore],
+    [queryClient, session, tenantStore],
   );
 
   const invalidateSession = useCallback(
@@ -115,6 +148,7 @@ export function AuthProvider({
       tokenStore.clear();
       tenantStore.clear();
       setActiveTenantIdState(null);
+      void queryClient.cancelQueries();
       queryClient.clear();
 
       setSession(null);
@@ -187,9 +221,19 @@ export function AuthProvider({
           return;
         }
         if (loaded !== null) {
+          if (loaded.tenantMemberships !== undefined) {
+            const defaultTenant = resolveDefaultActiveTenantId({
+              accountStatus: loaded.accountStatus ?? 'ACTIVE',
+              tenantMemberships: loaded.tenantMemberships,
+            });
+            tenantStore.set(defaultTenant);
+            setActiveTenantIdState(defaultTenant);
+          }
           setSession(loaded);
           setStatus('authenticated');
         } else {
+          tenantStore.clear();
+          setActiveTenantIdState(null);
           setSession(null);
           setStatus('unauthenticated');
         }
@@ -222,7 +266,7 @@ export function AuthProvider({
     return () => {
       ctrl.abort();
     };
-  }, [adapter]);
+  }, [adapter, tenantStore]);
 
   useEffect(() => {
     return () => {
@@ -238,6 +282,9 @@ export function AuthProvider({
 
       expiryTimer.clear();
       tokenStore.clear();
+      tenantStore.clear();
+      setActiveTenantIdState(null);
+      void queryClient.cancelQueries();
       queryClient.clear();
 
       setStatus('loading');
@@ -282,7 +329,7 @@ export function AuthProvider({
         return false;
       }
     },
-    [adapter, expiryTimer, invalidateSession, queryClient, signInFlight, tokenStore],
+    [adapter, expiryTimer, invalidateSession, queryClient, signInFlight, tenantStore, tokenStore],
   );
 
   const signInWithOidc = useCallback(() => {
@@ -314,28 +361,28 @@ export function AuthProvider({
 
   const hasRole = useCallback(
     (role: SomnisenseRole): boolean => {
-      if (status !== 'authenticated' || session === null) {
+      if (status !== 'authenticated' || effectiveSession === null) {
         return false;
       }
-      return session.roles.includes(role);
+      return effectiveSession.roles.includes(role);
     },
-    [session, status],
+    [effectiveSession, status],
   );
 
   const hasAnyRole = useCallback(
     (roles: readonly SomnisenseRole[]): boolean => {
-      if (status !== 'authenticated' || session === null) {
+      if (status !== 'authenticated' || effectiveSession === null) {
         return false;
       }
-      return roles.some((role) => session.roles.includes(role));
+      return roles.some((role) => effectiveSession.roles.includes(role));
     },
-    [session, status],
+    [effectiveSession, status],
   );
 
   const value = useMemo<AuthContextValue>(
     () => ({
       status,
-      session,
+      session: effectiveSession,
       error,
       terminationReason,
       authMode: adapter.mode,
@@ -356,10 +403,10 @@ export function AuthProvider({
       adapter.mode,
       apiClient,
       clearError,
+      effectiveSession,
       error,
       hasAnyRole,
       hasRole,
-      session,
       setActiveTenantId,
       signInWithLocalDev,
       signInWithOidc,

@@ -36,6 +36,7 @@ public class RecordingFinalizationService {
     private final AuditService auditService;
     private final TransactionTemplate readTx;
     private final TransactionTemplate writeTx;
+    private volatile AuthoritativeAssetResolver authoritativeAssetResolver;
 
     public RecordingFinalizationService(
             RecordingSessionRepository sessionRepository,
@@ -59,21 +60,30 @@ public class RecordingFinalizationService {
         this.writeTx = new TransactionTemplate(txManager);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAuthoritativeAssetResolver(AuthoritativeAssetResolver authoritativeAssetResolver) {
+        this.authoritativeAssetResolver = authoritativeAssetResolver;
+    }
+
     public ApiDtos.SessionFinalizeResponse finalizeSession(UUID sessionId, Authentication auth) {
         record SnapshotData(
                 RecordingSessionEntity session,
                 DomainEnums.CohortOrigin cohortOrigin,
                 List<StreamAssetEntity> assets,
-                Map<DomainEnums.StreamKind, StreamAssetEntity> byKind
+                Map<DomainEnums.StreamKind, StreamAssetEntity> byKind,
+                AuthoritativeAssetResolver.ResolvedAssetSnapshot authoritativeSnapshot
         ) {}
 
         SnapshotData initial = readTx.execute(status -> {
             RecordingSessionEntity session = sessionRepository.findWithPatientBySessionId(sessionId)
                     .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("SESSION_NOT_FOUND", "Recording session not found."));
+            AuthoritativeAssetResolver.ResolvedAssetSnapshot resolved = authoritativeAssetResolver != null
+                    ? authoritativeAssetResolver.resolveForSession(session, false)
+                    : null;
             List<StreamAssetEntity> assets = streamAssetRepository.findAllBySession_SessionIdOrderByCreatedAtAsc(sessionId);
             Map<DomainEnums.StreamKind, StreamAssetEntity> byKind = assets.stream()
                     .collect(Collectors.toMap(StreamAssetEntity::getStreamKind, Function.identity(), (a, b) -> b));
-            return new SnapshotData(session, session.getPatient().getCohortOrigin(), assets, byKind);
+            return new SnapshotData(session, session.getPatient().getCohortOrigin(), assets, byKind, resolved);
         });
 
         RecordingSessionEntity s0 = initial.session();
@@ -88,6 +98,14 @@ public class RecordingFinalizationService {
         }
 
         if (s0.getFinalizedAt() != null) {
+            if (initial.authoritativeSnapshot() != null
+                    && initial.authoritativeSnapshot().source() == DomainEnums.AssetSource.STUDY_ASSET_VERSIONS) {
+                for (var ra : initial.authoritativeSnapshot().assets()) {
+                    if (!blobStorage.verifySha256(ra.storageUri(), ra.sha256Hex())) {
+                        throw new ApiExceptions.ChecksumMismatchException("Stored asset version failed SHA-256 verification: " + ra.streamKind());
+                    }
+                }
+            }
             List<ApiDtos.StreamAssetResponse> replayStreams = verifyAllAssetsAndToDtos(sessionId, initial.assets(), auth);
             auditService.recordIndependent(auth, "SESSION_FINALIZE_REPLAY", "session:" + sessionId, DomainEnums.AuditOutcome.ALLOW);
             return buildResponse(s0, initial.cohortOrigin(), replayStreams, true);
@@ -96,9 +114,15 @@ public class RecordingFinalizationService {
         // Verify synchronization contract, finite duration, and affine parameters before heavy file checks
         validateSessionContractAndTimingParams(s0, sessionId, auth);
 
-        StreamAssetEntity audioAsset = initial.byKind().get(DomainEnums.StreamKind.RAW_AUDIO_WAV);
-        StreamAssetEntity spo2Asset = initial.byKind().get(DomainEnums.StreamKind.SPO2_1HZ_CSV);
-        if (audioAsset == null && spo2Asset == null) {
+        boolean usesVersioned = initial.authoritativeSnapshot() != null
+                && initial.authoritativeSnapshot().source() == DomainEnums.AssetSource.STUDY_ASSET_VERSIONS;
+        AuthoritativeAssetResolver.ResolvedAsset vAudio = usesVersioned
+                ? initial.authoritativeSnapshot().find(DomainEnums.StreamKind.RAW_AUDIO_WAV) : null;
+        AuthoritativeAssetResolver.ResolvedAsset vSpo2 = usesVersioned
+                ? initial.authoritativeSnapshot().find(DomainEnums.StreamKind.SPO2_1HZ_CSV) : null;
+        StreamAssetEntity audioAsset = usesVersioned ? null : initial.byKind().get(DomainEnums.StreamKind.RAW_AUDIO_WAV);
+        StreamAssetEntity spo2Asset = usesVersioned ? null : initial.byKind().get(DomainEnums.StreamKind.SPO2_1HZ_CSV);
+        if (vAudio == null && vSpo2 == null && audioAsset == null && spo2Asset == null) {
             auditService.recordIndependent(auth, "SESSION_FINALIZE_NO_ASSETS", "session:" + sessionId, DomainEnums.AuditOutcome.ERROR);
             throw new ApiExceptions.InvalidRequestException(
                     "NO_SENSOR_ASSETS",
@@ -107,13 +131,26 @@ public class RecordingFinalizationService {
         }
 
         // Verify SHA-256 and extract exact measured stream metadata outside DB transaction (single pass per asset)
-        StreamValidator.FinalizationStreamMetrics audioMeta = audioAsset != null
-                ? verifyAndInspectForFinalization(sessionId, audioAsset, auth)
-                : null;
-        StreamValidator.FinalizationStreamMetrics spo2Meta = spo2Asset != null
-                ? verifyAndInspectForFinalization(sessionId, spo2Asset, auth)
-                : null;
-        verifyRemainingChecksumsOrThrow(sessionId, initial.assets(), auth);
+        StreamValidator.FinalizationStreamMetrics audioMeta = vAudio != null
+                ? verifyAndInspectResolvedForFinalization(sessionId, vAudio, auth)
+                : (audioAsset != null ? verifyAndInspectForFinalization(sessionId, audioAsset, auth) : null);
+        StreamValidator.FinalizationStreamMetrics spo2Meta = vSpo2 != null
+                ? verifyAndInspectResolvedForFinalization(sessionId, vSpo2, auth)
+                : (spo2Asset != null ? verifyAndInspectForFinalization(sessionId, spo2Asset, auth) : null);
+        if (usesVersioned) {
+            for (var ra : initial.authoritativeSnapshot().assets()) {
+                if (ra.streamKind() == DomainEnums.StreamKind.RAW_AUDIO_WAV
+                        || ra.streamKind() == DomainEnums.StreamKind.SPO2_1HZ_CSV) {
+                    continue;
+                }
+                if (!blobStorage.verifySha256(ra.storageUri(), ra.sha256Hex())) {
+                    auditService.recordIndependent(auth, "FINALIZE_CHECKSUM_FAIL", "session:" + sessionId + ":" + ra.streamKind(), DomainEnums.AuditOutcome.ERROR);
+                    throw new ApiExceptions.ChecksumMismatchException("Stored asset version failed SHA-256 verification: " + ra.streamKind());
+                }
+            }
+        } else {
+            verifyRemainingChecksumsOrThrow(sessionId, initial.assets(), auth);
+        }
 
         double slope = s0.getSyncSlope() != null ? s0.getSyncSlope() : 1.0;
         double intercept = s0.getSyncInterceptS() != null ? s0.getSyncInterceptS() : 0.0;
@@ -124,6 +161,12 @@ public class RecordingFinalizationService {
             String provenance = initial.cohortOrigin() == DomainEnums.CohortOrigin.SYNTHETIC_SIM
                     ? "SYNTHETIC_FIXTURE"
                     : "REAL_RECORDING";
+            FastApiSimulatorClient.InternalAssetSpec simAudio = vAudio != null
+                    ? new FastApiSimulatorClient.InternalAssetSpec(vAudio.storageUri(), vAudio.sha256Hex())
+                    : (audioAsset != null ? new FastApiSimulatorClient.InternalAssetSpec(audioAsset.getStorageKey(), audioAsset.getSha256Hex()) : null);
+            FastApiSimulatorClient.InternalAssetSpec simSpo2 = vSpo2 != null
+                    ? new FastApiSimulatorClient.InternalAssetSpec(vSpo2.storageUri(), vSpo2.sha256Hex())
+                    : (spo2Asset != null ? new FastApiSimulatorClient.InternalAssetSpec(spo2Asset.getStorageKey(), spo2Asset.getSha256Hex()) : null);
             FastApiSimulatorClient.InternalInspectRequest inspectReq = new FastApiSimulatorClient.InternalInspectRequest(
                     sessionId,
                     provenance,
@@ -131,14 +174,15 @@ public class RecordingFinalizationService {
                     slope,
                     intercept,
                     s0.getDurationSeconds(),
-                    audioAsset != null ? new FastApiSimulatorClient.InternalAssetSpec(audioAsset.getStorageKey(), audioAsset.getSha256Hex()) : null,
-                    spo2Asset != null ? new FastApiSimulatorClient.InternalAssetSpec(spo2Asset.getStorageKey(), spo2Asset.getSha256Hex()) : null
+                    simAudio,
+                    simSpo2
             );
             simulatorClient.inspect(inspectReq);
         }
 
         Map<UUID, String> expectedAssetSnapshot = initial.assets().stream()
                 .collect(Collectors.toMap(StreamAssetEntity::getAssetId, StreamAssetEntity::getSha256Hex));
+        String expectedVersionedDigest = usesVersioned ? initial.authoritativeSnapshot().inputSnapshotSha256() : null;
 
         record CommitResult(
                 RecordingSessionEntity session,
@@ -166,13 +210,23 @@ public class RecordingFinalizationService {
                 return new CommitResult(locked, cohortOrigin, currentAssets, true);
             }
 
-            Map<UUID, String> currentSnapshot = currentAssets.stream()
-                    .collect(Collectors.toMap(StreamAssetEntity::getAssetId, StreamAssetEntity::getSha256Hex));
-            if (!currentSnapshot.equals(expectedAssetSnapshot)) {
-                throw new ApiExceptions.ConflictException(
-                        "CONCURRENT_ASSET_MODIFICATION",
-                        "Session stream assets changed concurrently during finalization; retry finalization."
-                );
+            if (usesVersioned) {
+                var currentResolved = authoritativeAssetResolver.resolveForSession(locked, false);
+                if (!expectedVersionedDigest.equals(currentResolved.inputSnapshotSha256())) {
+                    throw new ApiExceptions.ConflictException(
+                            "CONCURRENT_ASSET_MODIFICATION",
+                            "Session asset versions changed concurrently during finalization; retry finalization."
+                    );
+                }
+            } else {
+                Map<UUID, String> currentSnapshot = currentAssets.stream()
+                        .collect(Collectors.toMap(StreamAssetEntity::getAssetId, StreamAssetEntity::getSha256Hex));
+                if (!currentSnapshot.equals(expectedAssetSnapshot)) {
+                    throw new ApiExceptions.ConflictException(
+                            "CONCURRENT_ASSET_MODIFICATION",
+                            "Session stream assets changed concurrently during finalization; retry finalization."
+                    );
+                }
             }
 
             Instant candidateFinalized = Instant.now().truncatedTo(ChronoUnit.MICROS);
@@ -261,6 +315,23 @@ public class RecordingFinalizationService {
                     );
                 }
             }
+        }
+    }
+
+    private StreamValidator.FinalizationStreamMetrics verifyAndInspectResolvedForFinalization(
+            UUID sessionId,
+            AuthoritativeAssetResolver.ResolvedAsset asset,
+            Authentication auth
+    ) {
+        try {
+            return blobStorage.inspectVerifiedAsset(
+                    asset.storageUri(),
+                    asset.sha256Hex(),
+                    path -> streamValidator.inspectForFinalization(asset.streamKind(), path)
+            );
+        } catch (ApiExceptions.ChecksumMismatchException ex) {
+            auditService.recordIndependent(auth, "FINALIZE_CHECKSUM_FAIL", "session:" + sessionId + ":" + asset.streamKind(), DomainEnums.AuditOutcome.ERROR);
+            throw ex;
         }
     }
 

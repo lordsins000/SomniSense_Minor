@@ -73,4 +73,104 @@ public final class DomainEnums {
     public enum ConsentEventType {
         GRANTED, WITHDRAWN
     }
+
+    public enum StudyType {
+        OVERNIGHT_PSG, HOME_SLEEP_TEST, RESPIRATORY_AUDIO_SCREEN, RESEARCH_PROTOCOL
+    }
+
+    public enum ClinicalWorkflowStatus {
+        DRAFT,
+        UPLOADED,
+        SUBMITTED_FOR_PROCESSING,
+        AWAITING_DOCTOR_REVIEW,
+        UNDER_REVIEW,
+        IN_REVIEW,
+        RETURNED_FOR_CORRECTION,
+        RESUBMITTED,
+        APPROVED,
+        REJECTED,
+        CANCELLED,
+        RELEASED
+    }
+
+    public enum ClinicalReportStatus {
+        DRAFT, UNDER_REVIEW, APPROVED, REJECTED, RELEASED
+    }
+
+    public enum ClinicalReviewEventType {
+        SUBMITTED_FOR_REVIEW,
+        REVIEW_STARTED,
+        CLINICAL_NOTE,
+        RETURNED_FOR_CORRECTION,
+        RESUBMITTED,
+        APPROVED,
+        REJECTED,
+        CANCELLED,
+        REPORT_VERSION_CREATED,
+        REPORT_RELEASED,
+        REVISION_REQUESTED
+    }
+
+    public enum AiReviewDisposition {
+        NO_AI_RUN_AVAILABLE,
+        REVIEWED_AGREED,
+        REVIEWED_MODIFIED,
+        REVIEWED_OVERRIDDEN,
+        REVIEWED_INSUFFICIENT_QUALITY
+    }
+
+    public enum WorkflowNotificationType {
+        STUDY_SUBMITTED_FOR_REVIEW,
+        STUDY_RETURNED_FOR_CORRECTION,
+        STUDY_RESUBMITTED,
+        STUDY_REJECTED,
+        STUDY_CANCELLED,
+        REPORT_APPROVED,
+        REPORT_RELEASED,
+        REVISION_REQUESTED
+    }
+
+    public enum NotificationRecipientRole {
+        researcher_analyst, clinician_reviewer, patient
+    }
+
+    public enum DetectedFileFormat {
+        WAV_PCM16, WAV_OTHER, CSV, JSON, UNKNOWN
+    }
+
+    public enum DetectionConfidence {
+        HIGH, MEDIUM, LOW, AMBIGUOUS, MANUAL, UNSUPPORTED
+    }
+
+    public enum MappingStatus {
+        AUTO_MAPPED, NEEDS_MAPPING, USER_CONFIRMED, REJECTED, UNSUPPORTED
+    }
+
+    public enum ValidationStatus {
+        PASS, WARNING, ERROR, UNKNOWN
+    }
+
+    public enum AssetRole {
+        ORIGINAL, DERIVED
+    }
+
+    public enum MappingDecisionSource {
+        AUTO_DETECTED, USER_CONFIRMED, USER_CORRECTED
+    }
+
+    public enum ModelInputRequirement {
+        REQUIRED, OPTIONAL, ACCEPTED_UNUSED, OPTIONAL_UNUSED, UNSUPPORTED, UNVERIFIED
+    }
+
+    public enum TechnicalReadinessStatus {
+        READY_FOR_PROCESSING, READY_WITH_WARNINGS, INCOMPLETE, BLOCKED
+    }
+
+    public enum AssetSource {
+        STUDY_ASSET_VERSIONS, LEGACY_STREAM_ASSETS
+    }
+
+    public enum RuntimeReadinessStatus {
+        READY, MODEL_RUNTIME_NOT_PROVISIONED, RUNTIME_BUNDLE_UNVERIFIED, INFERENCE_SERVICE_DISABLED
+    }
 }

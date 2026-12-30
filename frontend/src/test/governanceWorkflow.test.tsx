@@ -162,12 +162,12 @@ describe('M2-D Governance Interfaces', () => {
     );
 
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Research Model Registry' }),
+      await screen.findByRole('heading', { level: 1, name: 'Research Models & Provenance' }),
     ).toBeInTheDocument();
     expect(await screen.findByText(model.modelTag)).toBeInTheDocument();
     expect(screen.getByText(model.bundleSha256)).toBeInTheDocument();
     expect(screen.getByText(model.calibratorSha256 as string)).toBeInTheDocument();
-    expect(screen.getByText(/Model replacement, retraining, recalibration/i)).toBeInTheDocument();
+    expect(screen.getByText(/Model retraining, replacement, and artifact manipulation are disabled/i)).toBeInTheDocument();
     expect(screen.queryByText(/SOMNISENSE_ADVANCED_DATA/i)).not.toBeInTheDocument();
 
     const results = await axe.run(container);
@@ -927,7 +927,7 @@ describe('M2-D Governance Interfaces', () => {
 
       // C-06: ml_operator accesses read-only Research Registry without researcher/admin navigation links
       await renderSignedInRoute('/research', 'ml.operator', ['ml_operator'], fetchMock);
-      expect(await screen.findByText('Research Model Registry')).toBeInTheDocument();
+      expect(await screen.findByText('Research Models & Provenance')).toBeInTheDocument();
       expect(screen.getByText('P6B_Hardened6B_DualPath_PlattCal_v1')).toBeInTheDocument();
       expect(screen.queryByRole('link', { name: /Admin Governance/i })).not.toBeInTheDocument();
       expect(screen.queryByRole('link', { name: /Patient Registry/i })).not.toBeInTheDocument();

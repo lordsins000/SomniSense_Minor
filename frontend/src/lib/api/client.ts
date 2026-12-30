@@ -324,6 +324,52 @@ export class ApiClient {
     return this.request<T>(path, { ...options, method: 'GET' });
   }
 
+  async getBlob(
+    endpointPath: string,
+    options: Omit<RequestOptions<never>, 'method' | 'body' | 'expectEmptyResponse'> = {},
+  ): Promise<Blob> {
+    const url = buildRelativeEndpointUrl(this.baseUrl, endpointPath);
+    const token = this.assertActiveTokenOrThrow();
+    const timeoutMs = options.timeoutMs === undefined ? DEFAULT_UPLOAD_TIMEOUT_MS : options.timeoutMs;
+    const { signal, isTimedOut, cleanup } = createCombinedRequestSignal(options.signal, timeoutMs);
+
+    try {
+      const headers: Record<string, string> = {
+        ...(options.headers ?? {}),
+      };
+      const activeTenantId = this.deps.getActiveTenantId?.() ?? null;
+      if (
+        activeTenantId !== null &&
+        SAFE_UUID_PATTERN.test(activeTenantId.trim()) &&
+        !Object.keys(headers).some((k) => k.toLowerCase() === 'x-tenant-id')
+      ) {
+        headers['X-Tenant-ID'] = activeTenantId.trim();
+      }
+      if (token !== null) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+
+      const response = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal,
+        credentials: 'same-origin',
+      });
+      if (!response.ok) {
+        const normalized = await normalizeHttpErrorResponse(response, 'GET');
+        if (response.status === 401 && (options.notifyOnUnauthorized ?? true)) {
+          this.notifyUnauthorizedIfMatching(token);
+        }
+        throw normalized;
+      }
+      return await response.blob();
+    } catch (error) {
+      throw this.mapCaughtFailure(error, 'GET', options.signal, isTimedOut);
+    } finally {
+      cleanup();
+    }
+  }
+
   hasActiveSessionToken(): boolean {
     const token = this.deps.getAccessToken();
     return token !== null && !this.deps.isTokenExpired();

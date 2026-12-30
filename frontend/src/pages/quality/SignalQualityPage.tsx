@@ -8,6 +8,7 @@ import {
   useSessionDetailQuery,
   useSessionSelection,
 } from '@/hooks';
+import { useStudyAssetVersionsQuery } from '@/hooks/useStudyAssets';
 import { useAuth } from '@/lib/auth';
 import { DEFAULT_QC_RULE_PROFILE, evaluateQualityEligibility } from '@/lib/quality';
 import { QualityAssessmentInspector, QualityEligibilityCard } from '@/components/quality';
@@ -37,12 +38,13 @@ function QualitySessionWorkspace({ sessionId, authSession }: QualitySessionWorks
   });
 
   const detailQuery = useSessionDetailQuery(sessionId, true);
+  const assetsQuery = useStudyAssetVersionsQuery(sessionId, true);
   const qualityQuery = useQualityAssessmentsQuery(sessionId, true);
   const runQcMutation = useRunQualityCheckMutation();
 
   const eligibility = useMemo(
-    () => evaluateQualityEligibility(detailQuery.data, authSession),
-    [detailQuery.data, authSession],
+    () => evaluateQualityEligibility(detailQuery.data, authSession, assetsQuery.data),
+    [detailQuery.data, authSession, assetsQuery.data],
   );
 
   const handleRunQc = () => {
@@ -64,10 +66,10 @@ function QualitySessionWorkspace({ sessionId, authSession }: QualitySessionWorks
 
   return (
     <>
-      {detailQuery.isLoading && (
+      {(detailQuery.isLoading || assetsQuery.isLoading) && (
         <LoadingState
           label="Inspecting session detail and stream integrity"
-          description="Fetching GET /api/v1/sessions/{sessionId} to verify finalization and checksums."
+          description="Fetching session metadata and authoritative file versions to verify finalization and checksums."
         />
       )}
 
@@ -80,7 +82,16 @@ function QualitySessionWorkspace({ sessionId, authSession }: QualitySessionWorks
         />
       )}
 
-      {detailQuery.isSuccess && (
+      {assetsQuery.isError && (
+        <ErrorState
+          title="Could Not Load Recording File Versions"
+          description={assetsQuery.error instanceof Error ? assetsQuery.error.message : 'Unable to verify authoritative study_asset_versions.'}
+          code="ASSET_VERSIONS_LOAD_ERROR"
+          onRetry={() => void assetsQuery.refetch()}
+        />
+      )}
+
+      {detailQuery.isSuccess && assetsQuery.isSuccess && (
         <QualityEligibilityCard
           session={detailQuery.data}
           eligibility={eligibility}

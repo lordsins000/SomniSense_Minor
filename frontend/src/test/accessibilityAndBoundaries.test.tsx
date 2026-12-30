@@ -32,7 +32,7 @@ describe('Responsive navigation and accessibility behavior', () => {
       await user.click(openBtn);
 
       const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByText('SOMNISENSE ADVANCED')).toBeInTheDocument();
+      expect(within(dialog).getByText(/SOMNISENSE/)).toBeInTheDocument();
       expect(within(dialog).getByText('Workspace navigation')).toBeInTheDocument();
 
       await user.keyboard('{Escape}');
@@ -49,7 +49,7 @@ describe('Responsive navigation and accessibility behavior', () => {
 
       await user.click(openBtn);
       const reopenedDialog = await screen.findByRole('dialog');
-      await user.click(within(reopenedDialog).getByRole('link', { name: /Research/ }));
+      await user.click(within(reopenedDialog).getByRole('link', { name: /Research Models/ }));
 
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       expect(
@@ -68,7 +68,7 @@ describe('Responsive navigation and accessibility behavior', () => {
 
     const h1 = screen.getAllByRole('heading', { level: 1 });
     expect(h1).toHaveLength(1);
-    expect(h1[0]).toHaveTextContent('Welcome. Choose your portal.');
+    expect(h1[0]).toHaveTextContent('Sleep-study research, made clear.');
 
     const h2 = screen.getAllByRole('heading', { level: 2 });
     expect(h2.length).toBeGreaterThanOrEqual(2);

@@ -120,6 +120,27 @@ import tools.jackson.databind.ObjectMapper;
 @ActiveProfiles("local")
 class P2QeConsolidatedIntegrationFailureTest {
 
+    // Isolated test double strictly for consolidated failure/recovery orchestration tests; does NOT claim real P6B runtime readiness.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.somnisense.advanced.service.ModelRuntimeReadinessService modelRuntimeReadinessService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void stubRuntimeReadinessForFailureOrchestrationTest() {
+        org.mockito.Mockito.when(modelRuntimeReadinessService.evaluateReadiness()).thenReturn(
+                new com.somnisense.advanced.service.ModelRuntimeReadinessService.RuntimeReadinessResponse(
+                        true,
+                        com.somnisense.advanced.domain.DomainEnums.RuntimeReadinessStatus.READY,
+                        TEST_MODEL_TAG,
+                        "0".repeat(64),
+                        TEST_MODEL_TAG + "/bundle_manifest.json",
+                        true,
+                        true,
+                        true,
+                        "Isolated failure-orchestration test double (no real P6B weights)."
+                )
+        );
+    }
+
     private static final String APP_USER = "somnisense_app";
     private static final String APP_PASS = "p2qe_app_pwd";
     private static final String MIG_USER = "somnisense_migrator";

@@ -619,7 +619,8 @@ export function PatientProfileAndConsentPanel({
             <CardTitle>Portal Governance Boundary</CardTitle>
             <CardDescription>
               Consent management requires <code>researcher_analyst</code> or{' '}
-              <code>system_admin</code>; portal linking requires <code>system_admin</code>.
+              <code>clinician_reviewer</code>; portal account linking requires{' '}
+              <code>system_admin</code>.
             </CardDescription>
           </CardHeader>
         </Card>

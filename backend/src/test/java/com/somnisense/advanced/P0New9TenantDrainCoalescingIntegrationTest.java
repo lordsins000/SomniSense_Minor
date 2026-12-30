@@ -97,6 +97,27 @@ import tools.jackson.databind.ObjectMapper;
 @ActiveProfiles("local")
 class P0New9TenantDrainCoalescingIntegrationTest {
 
+    // Isolated test double strictly for tenant-drain coalescing tests; does NOT claim real P6B runtime readiness.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.somnisense.advanced.service.ModelRuntimeReadinessService modelRuntimeReadinessService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void stubRuntimeReadinessForCoalescingTest() {
+        org.mockito.Mockito.when(modelRuntimeReadinessService.evaluateReadiness()).thenReturn(
+                new com.somnisense.advanced.service.ModelRuntimeReadinessService.RuntimeReadinessResponse(
+                        true,
+                        com.somnisense.advanced.domain.DomainEnums.RuntimeReadinessStatus.READY,
+                        TEST_MODEL_TAG,
+                        "0".repeat(64),
+                        TEST_MODEL_TAG + "/bundle_manifest.json",
+                        true,
+                        true,
+                        true,
+                        "Isolated coalescing queue test double (no real P6B weights)."
+                )
+        );
+    }
+
     private static final String TEST_INTERNAL_TOKEN = "p0-new9-internal-service-token-123456";
     private static final String TEST_MODEL_TAG = "P6B_Hardened6B_DualPath_PlattCal_v1";
     private static final AtomicInteger PSEUDONYM_SEQ = new AtomicInteger(10000);

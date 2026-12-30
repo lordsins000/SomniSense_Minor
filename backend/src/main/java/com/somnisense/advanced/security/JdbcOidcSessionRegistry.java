@@ -96,9 +96,9 @@ public class JdbcOidcSessionRegistry implements OidcSessionRegistry {
         String authoritiesJson = writeJson(info.getAuthorities() != null ? info.getAuthorities() : Map.of());
         String claimsJson = writeJson(claims != null ? claims : Map.of());
 
-        // Advisory lock serializes concurrent session writes per subject to avoid correlation races.
-        String lockKey = issuer + ":" + principalName;
-        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, lockKey);
+        // Advisory lock serializes concurrent session saves and revocations per principalName
+        // to prevent cross-issuer TOCTOU races on shared raw sub values.
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, principalName);
 
         jdbc.update("""
                 INSERT INTO oidc_provider_sessions (
@@ -220,6 +220,40 @@ public class JdbcOidcSessionRegistry implements OidcSessionRegistry {
             jdbc.update("DELETE FROM oidc_provider_sessions WHERE principal_name = ?", principalName);
             return ids;
         });
+    }
+
+    public List<String> removeAllByIssuerAndSubject(String oidcIssuer, String oidcSubject) {
+        if (oidcIssuer == null || oidcIssuer.isBlank() || oidcSubject == null || oidcSubject.isBlank()) {
+            return List.of();
+        }
+        return bffTx.execute(status -> {
+            List<String> ids = jdbc.queryForList(
+                    "SELECT client_session_id FROM oidc_provider_sessions WHERE oidc_issuer = ? AND oidc_subject = ?",
+                    String.class,
+                    oidcIssuer.trim(),
+                    oidcSubject.trim()
+            );
+            jdbc.update(
+                    "DELETE FROM oidc_provider_sessions WHERE oidc_issuer = ? AND oidc_subject = ?",
+                    oidcIssuer.trim(),
+                    oidcSubject.trim()
+            );
+            return ids;
+        });
+    }
+
+    public boolean hasSessionsForOtherIssuer(String excludedIssuer, String principalName) {
+        if (principalName == null || principalName.isBlank() || excludedIssuer == null || excludedIssuer.isBlank()) {
+            return false;
+        }
+        String cleanExcluded = excludedIssuer.trim();
+        Integer count = bffTx.execute(status -> jdbc.queryForObject(
+                "SELECT COUNT(*) FROM oidc_provider_sessions WHERE principal_name = ? AND oidc_issuer <> '' AND oidc_issuer <> ?",
+                Integer.class,
+                principalName.trim(),
+                cleanExcluded
+        ));
+        return count != null && count > 0;
     }
 
     public void purgeExpired() {

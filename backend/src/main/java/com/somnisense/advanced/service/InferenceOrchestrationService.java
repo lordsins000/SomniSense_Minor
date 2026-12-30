@@ -4,6 +4,7 @@ import com.somnisense.advanced.config.AppProperties;
 import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.domain.ModelVersionEntity;
 import com.somnisense.advanced.domain.PredictedEventIntervalEntity;
+import com.somnisense.advanced.domain.PredictionRunAssetInputEntity;
 import com.somnisense.advanced.domain.PredictionRunEntity;
 import com.somnisense.advanced.domain.RecordingSessionEntity;
 import com.somnisense.advanced.domain.SessionTenantMapEntity;
@@ -12,6 +13,7 @@ import com.somnisense.advanced.domain.StreamAssetEntity;
 import com.somnisense.advanced.domain.TenantEntity;
 import com.somnisense.advanced.repository.ModelVersionRepository;
 import com.somnisense.advanced.repository.PredictedEventIntervalRepository;
+import com.somnisense.advanced.repository.PredictionRunAssetInputRepository;
 import com.somnisense.advanced.repository.PredictionRunRepository;
 import com.somnisense.advanced.repository.RecordingSessionRepository;
 import com.somnisense.advanced.repository.SessionTenantMapRepository;
@@ -176,6 +178,11 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
     private volatile DurableInferenceQueueService durableQueueService;
     private volatile GpuResourceLeaseService gpuLeaseService;
     private volatile ApplicationEventPublisher applicationEventPublisher;
+    private volatile AuthoritativeAssetResolver authoritativeAssetResolver;
+    private volatile PredictionRunAssetInputRepository runAssetInputRepository;
+    private volatile ModelRuntimeReadinessService modelRuntimeReadinessService;
+    private static final java.util.regex.Pattern SAFE_IDEMPOTENCY_KEY =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9._:\\-]{1,120}$");
     private final ConcurrentHashMap<UUID, AtomicBoolean> pendingBusyReschedules = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, DelayedRetryWakeup> pendingDelayedRetryWakeups = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, TenantDrainSlot> tenantDrainSlots = new ConcurrentHashMap<>();
@@ -259,6 +266,21 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
     @Autowired(required = false)
     public void setApplicationEventPublisher(ApplicationEventPublisher applicationEventPublisher) {
         this.applicationEventPublisher = applicationEventPublisher;
+    }
+
+    @Autowired(required = false)
+    public void setAuthoritativeAssetResolver(AuthoritativeAssetResolver authoritativeAssetResolver) {
+        this.authoritativeAssetResolver = authoritativeAssetResolver;
+    }
+
+    @Autowired(required = false)
+    public void setRunAssetInputRepository(PredictionRunAssetInputRepository runAssetInputRepository) {
+        this.runAssetInputRepository = runAssetInputRepository;
+    }
+
+    @Autowired(required = false)
+    public void setModelRuntimeReadinessService(ModelRuntimeReadinessService modelRuntimeReadinessService) {
+        this.modelRuntimeReadinessService = modelRuntimeReadinessService;
     }
 
     public void setHeartbeatPolicyForTesting(
@@ -601,12 +623,22 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
         QualityReadSnapshot input = readTx.execute(status -> {
             RecordingSessionEntity session = sessionRepository.findWithPatientBySessionId(sessionId)
                     .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("SESSION_NOT_FOUND", "Recording session not found."));
-            Map<DomainEnums.StreamKind, StreamAssetEntity> assets = streamAssetRepository
-                    .findAllBySession_SessionIdOrderByCreatedAtAsc(sessionId)
-                    .stream()
-                    .collect(Collectors.toMap(StreamAssetEntity::getStreamKind, Function.identity(), (a, b) -> b));
-            StreamAssetEntity audio = assets.get(DomainEnums.StreamKind.RAW_AUDIO_WAV);
-            StreamAssetEntity spo2 = assets.get(DomainEnums.StreamKind.SPO2_1HZ_CSV);
+            StreamAssetRef audioRef;
+            StreamAssetRef spo2Ref;
+            if (authoritativeAssetResolver != null) {
+                AuthoritativeAssetResolver.ResolvedAssetSnapshot resolved = authoritativeAssetResolver.resolveForSession(session, false);
+                var rAudio = resolved.find(DomainEnums.StreamKind.RAW_AUDIO_WAV);
+                var rSpo2 = resolved.find(DomainEnums.StreamKind.SPO2_1HZ_CSV);
+                audioRef = rAudio != null ? new StreamAssetRef(rAudio.storageUri(), rAudio.sha256Hex()) : null;
+                spo2Ref = rSpo2 != null ? new StreamAssetRef(rSpo2.storageUri(), rSpo2.sha256Hex()) : null;
+            } else {
+                Map<DomainEnums.StreamKind, StreamAssetEntity> assets = streamAssetRepository
+                        .findAllBySession_SessionIdOrderByCreatedAtAsc(sessionId)
+                        .stream()
+                        .collect(Collectors.toMap(StreamAssetEntity::getStreamKind, Function.identity(), (a, b) -> b));
+                audioRef = toAssetRef(assets.get(DomainEnums.StreamKind.RAW_AUDIO_WAV));
+                spo2Ref = toAssetRef(assets.get(DomainEnums.StreamKind.SPO2_1HZ_CSV));
+            }
             double slope = session.getSyncSlope() != null ? session.getSyncSlope() : 1.0;
             double intercept = session.getSyncInterceptS() != null ? session.getSyncInterceptS() : 0.0;
             return new QualityReadSnapshot(
@@ -615,8 +647,8 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                     intercept,
                     session.getPatient().getCohortOrigin(),
                     session.getSyncContract(),
-                    toAssetRef(audio),
-                    toAssetRef(spo2)
+                    audioRef,
+                    spo2Ref
             );
         });
 
@@ -703,10 +735,26 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
             ApiDtos.CreateRunRequest request,
             Authentication auth
     ) {
+        return enqueueRun(sessionId, request, null, auth);
+    }
+
+    public ApiDtos.PredictionRunResponse enqueueRun(
+            UUID sessionId,
+            ApiDtos.CreateRunRequest request,
+            String idempotencyKey,
+            Authentication auth
+    ) {
         if (!appProperties.inference().enabled()) {
             auditService.recordIndependent(auth, "RUN_DISPATCH_DEFERRED", "session:" + sessionId, DomainEnums.AuditOutcome.ERROR);
             throw new ApiExceptions.InferenceNotReadyException(
                     "FastAPI runtime inference execution is disabled."
+            );
+        }
+        String cleanIdemKey = (idempotencyKey != null && !idempotencyKey.isBlank()) ? idempotencyKey.trim() : null;
+        if (cleanIdemKey != null && !SAFE_IDEMPOTENCY_KEY.matcher(cleanIdemKey).matches()) {
+            throw new ApiExceptions.InvalidRequestException(
+                    "INVALID_IDEMPOTENCY_KEY",
+                    "Idempotency-Key must be 1-120 characters using only letters, digits, '.', '_', ':', or '-'."
             );
         }
 
@@ -720,23 +768,77 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
         boolean applyQcRules = request == null || request.applyQualitySafetyRules() == null || request.applyQualitySafetyRules();
         String requestedTag = request != null ? request.modelTag() : null;
 
+        // Idempotent replay check executes BEFORE runtime readiness gate so already-created runs replay cleanly.
+        if (cleanIdemKey != null) {
+            Optional<ApiDtos.PredictionRunResponse> priorResp = readTx.execute(status ->
+                    runRepository.findBySession_SessionIdAndIdempotencyKey(sessionId, cleanIdemKey)
+                            .map(existing -> {
+                                if (existing.getOperatingRegime() != regime
+                                        || existing.getCalibrationStatus() != calStatus
+                                        || !existing.getQcRuleProfile().equals(qcProfile)
+                                        || existing.isApplyQualitySafetyRules() != applyQcRules
+                                        || (requestedTag != null && !requestedTag.isBlank()
+                                                && !existing.getModelVersion().getModelTag().equals(requestedTag.trim()))) {
+                                    throw new ApiExceptions.ConflictException(
+                                            "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH",
+                                            "Idempotency-Key was already used with different inference parameters."
+                                    );
+                                }
+                                return toRunResponse(
+                                        existing,
+                                        existing.getModelVersion().getModelTag(),
+                                        existing.getModelVersion().getBundleSha256(),
+                                        existing.getSession().getPatient().getCohortOrigin()
+                                );
+                            })
+            );
+            if (priorResp.isPresent()) {
+                return priorResp.get();
+            }
+        }
+
+        // Fail closed for ALL non-ready runtime states (MODEL_RUNTIME_NOT_PROVISIONED, RUNTIME_BUNDLE_UNVERIFIED, etc.).
+        if (modelRuntimeReadinessService != null) {
+            ModelRuntimeReadinessService.RuntimeReadinessResponse readiness = modelRuntimeReadinessService.evaluateReadiness();
+            if (!readiness.executionAllowed()) {
+                auditService.recordIndependent(auth, "RUN_DISPATCH_RUNTIME_NOT_READY", "session:" + sessionId, DomainEnums.AuditOutcome.ERROR);
+                throw new ApiExceptions.UpstreamInferenceException(
+                        HttpStatus.SERVICE_UNAVAILABLE,
+                        readiness.status().name(),
+                        readiness.message()
+                );
+            }
+        }
+
         record EnqueueReadSnapshot(
                 SessionEligibilitySnapshot eligibility,
                 double syncSlope,
                 double syncInterceptS,
                 StreamAssetRef audio,
                 StreamAssetRef spo2,
+                AuthoritativeAssetResolver.ResolvedAssetSnapshot resolvedSnapshot,
                 UUID latestQcId
         ) {}
         EnqueueReadSnapshot snapshot = readTx.execute(status -> {
             RecordingSessionEntity sCheck = sessionRepository.findById(sessionId)
                     .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("SESSION_NOT_FOUND", "Recording session not found."));
-            Map<DomainEnums.StreamKind, StreamAssetEntity> assets = streamAssetRepository
-                    .findAllBySession_SessionIdOrderByCreatedAtAsc(sessionId)
-                    .stream()
-                    .collect(Collectors.toMap(StreamAssetEntity::getStreamKind, Function.identity(), (a, b) -> b));
-            StreamAssetEntity audio = assets.get(DomainEnums.StreamKind.RAW_AUDIO_WAV);
-            StreamAssetEntity spo2 = assets.get(DomainEnums.StreamKind.SPO2_1HZ_CSV);
+            AuthoritativeAssetResolver.ResolvedAssetSnapshot resolved = null;
+            StreamAssetRef audioRef;
+            StreamAssetRef spo2Ref;
+            if (authoritativeAssetResolver != null) {
+                resolved = authoritativeAssetResolver.resolveForSession(sCheck, true);
+                var rAudio = resolved.find(DomainEnums.StreamKind.RAW_AUDIO_WAV);
+                var rSpo2 = resolved.find(DomainEnums.StreamKind.SPO2_1HZ_CSV);
+                audioRef = rAudio != null ? new StreamAssetRef(rAudio.storageUri(), rAudio.sha256Hex()) : null;
+                spo2Ref = rSpo2 != null ? new StreamAssetRef(rSpo2.storageUri(), rSpo2.sha256Hex()) : null;
+            } else {
+                Map<DomainEnums.StreamKind, StreamAssetEntity> assets = streamAssetRepository
+                        .findAllBySession_SessionIdOrderByCreatedAtAsc(sessionId)
+                        .stream()
+                        .collect(Collectors.toMap(StreamAssetEntity::getStreamKind, Function.identity(), (a, b) -> b));
+                audioRef = toAssetRef(assets.get(DomainEnums.StreamKind.RAW_AUDIO_WAV));
+                spo2Ref = toAssetRef(assets.get(DomainEnums.StreamKind.SPO2_1HZ_CSV));
+            }
             UUID latestQcId = qcRepository.findFirstBySession_SessionIdOrderByAssessedAtDescQcIdDesc(sessionId)
                     .map(SignalQualityAssessmentEntity::getQcId)
                     .orElse(null);
@@ -746,8 +848,9 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                     SessionEligibilitySnapshot.from(sCheck),
                     slope,
                     intercept,
-                    toAssetRef(audio),
-                    toAssetRef(spo2),
+                    audioRef,
+                    spo2Ref,
+                    resolved,
                     latestQcId
             );
         });
@@ -787,7 +890,8 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 double syncInterceptS,
                 String modelTag,
                 String bundleSha256,
-                String calibratorSha256
+                String calibratorSha256,
+                boolean replay
         ) {}
 
         QueuedContext ctx;
@@ -800,11 +904,59 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 if (reject.isPresent()) {
                     throw new InternalDenySignal(reject.get().auditAction(), "session:" + sessionId, reject.get().exception());
                 }
+                if (cleanIdemKey != null) {
+                    Optional<PredictionRunEntity> existingLocked = runRepository
+                            .findBySession_SessionIdAndIdempotencyKey(sessionId, cleanIdemKey);
+                    if (existingLocked.isPresent()) {
+                        PredictionRunEntity existing = existingLocked.get();
+                        if (existing.getOperatingRegime() != regime
+                                || existing.getCalibrationStatus() != calStatus
+                                || !existing.getQcRuleProfile().equals(qcProfile)
+                                || existing.isApplyQualitySafetyRules() != applyQcRules
+                                || (requestedTag != null && !requestedTag.isBlank()
+                                        && !existing.getModelVersion().getModelTag().equals(requestedTag.trim()))) {
+                            throw new ApiExceptions.ConflictException(
+                                    "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH",
+                                    "Idempotency-Key was already used with different inference parameters."
+                            );
+                        }
+                        DomainEnums.CohortOrigin existingCohort = lockedSession.getPatient().getCohortOrigin();
+                        UUID existingTenantId = lockedSession.getTenantId() != null
+                                ? lockedSession.getTenantId()
+                                : IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID;
+                        return new QueuedContext(
+                                existing.getRunId(),
+                                existingTenantId,
+                                toRunResponse(existing, existing.getModelVersion().getModelTag(), existing.getModelVersion().getBundleSha256(), existingCohort),
+                                lockedSession.getPatient().getPatientPseudonym(),
+                                existingCohort,
+                                lockedSession.getSyncContract(),
+                                lockedSession.getSyncSlope() != null ? lockedSession.getSyncSlope() : 1.0,
+                                lockedSession.getSyncInterceptS() != null ? lockedSession.getSyncInterceptS() : 0.0,
+                                existing.getModelVersion().getModelTag(),
+                                existing.getModelVersion().getBundleSha256(),
+                                existing.getModelVersion().getCalibratorSha256(),
+                                true
+                        );
+                    }
+                }
                 if (runRepository.existsBySession_SessionIdAndJobStatusIn(sessionId, ACTIVE_NON_TERMINAL_STATUSES)) {
                     throw new ApiExceptions.ConflictException(
                             "RUN_ALREADY_IN_PROGRESS",
                             "An active inference run is already queued or running for this session."
                     );
+                }
+                // Guard against TOCTOU between pre-TX SHA-256 verification and locked write-TX snapshot pinning.
+                if (authoritativeAssetResolver != null && snapshot.resolvedSnapshot() != null) {
+                    AuthoritativeAssetResolver.ResolvedAssetSnapshot lockedResolved =
+                            authoritativeAssetResolver.resolveForSession(lockedSession, true);
+                    if (!snapshot.resolvedSnapshot().inputSnapshotSha256().equals(lockedResolved.inputSnapshotSha256())
+                            || snapshot.resolvedSnapshot().source() != lockedResolved.source()) {
+                        throw new ApiExceptions.ConflictException(
+                                "CONCURRENT_ASSET_MODIFICATION",
+                                "Study recording assets changed concurrently during submission; retry enqueue."
+                        );
+                    }
                 }
                 SignalQualityAssessmentEntity latestQc = qcRepository
                         .findFirstBySession_SessionIdOrderByAssessedAtDescQcIdDesc(sessionId)
@@ -834,18 +986,57 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                         "{}"
                 );
                 newRun.setQualityAssessmentId(latestQc.getQcId());
+                if (snapshot.resolvedSnapshot() != null) {
+                    newRun.bindProvenance(
+                            snapshot.resolvedSnapshot().source(),
+                            AuthoritativeAssetResolver.P6B_INPUT_CONTRACT_VERSION,
+                            snapshot.resolvedSnapshot().inputSnapshotSha256(),
+                            modelVersion.getBundleSha256(),
+                            modelVersion.getManifestKey(),
+                            cleanIdemKey
+                    );
+                } else {
+                    newRun.bindProvenance(
+                            DomainEnums.AssetSource.LEGACY_STREAM_ASSETS,
+                            AuthoritativeAssetResolver.P6B_INPUT_CONTRACT_VERSION,
+                            null,
+                            modelVersion.getBundleSha256(),
+                            modelVersion.getManifestKey(),
+                            cleanIdemKey
+                    );
+                }
                 PredictionRunEntity savedRun = runRepository.saveAndFlush(newRun);
-                auditService.record(auth, "RUN_ENQUEUED", "run:" + savedRun.getRunId(), DomainEnums.AuditOutcome.ALLOW);
-                DomainEnums.CohortOrigin cohort = lockedSession.getPatient().getCohortOrigin();
-                UUID sessionTenantId = lockedSession.getTenantId();
-                if (sessionTenantId == null && sessionTenantMapRepository != null) {
-                    sessionTenantId = sessionTenantMapRepository.findById(sessionId)
+                UUID resolvedTenantId = lockedSession.getTenantId();
+                if (resolvedTenantId == null && sessionTenantMapRepository != null) {
+                    resolvedTenantId = sessionTenantMapRepository.findById(sessionId)
                             .map(SessionTenantMapEntity::getTenantId)
                             .orElse(null);
                 }
-                if (sessionTenantId == null) {
-                    sessionTenantId = IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID;
+                if (resolvedTenantId == null) {
+                    resolvedTenantId = IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID;
                 }
+                if (runAssetInputRepository != null && snapshot.resolvedSnapshot() != null) {
+                    final UUID pinTenantId = resolvedTenantId;
+                    List<PredictionRunAssetInputEntity> pinnedRows = snapshot.resolvedSnapshot().assets().stream()
+                            .map(a -> new PredictionRunAssetInputEntity(
+                                    pinTenantId,
+                                    sessionId,
+                                    savedRun.getRunId(),
+                                    a.streamKind(),
+                                    a.source(),
+                                    a.assetVersionId(),
+                                    a.legacyStreamAssetId(),
+                                    a.versionNumber(),
+                                    a.storageUri(),
+                                    a.sha256Hex(),
+                                    a.byteSize()
+                            ))
+                            .toList();
+                    runAssetInputRepository.saveAllAndFlush(pinnedRows);
+                }
+                auditService.record(auth, "RUN_ENQUEUED", "run:" + savedRun.getRunId(), DomainEnums.AuditOutcome.ALLOW);
+                DomainEnums.CohortOrigin cohort = lockedSession.getPatient().getCohortOrigin();
+                UUID sessionTenantId = resolvedTenantId;
                 return new QueuedContext(
                         savedRun.getRunId(),
                         sessionTenantId,
@@ -857,7 +1048,8 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                         lockedSession.getSyncInterceptS() != null ? lockedSession.getSyncInterceptS() : 0.0,
                         modelVersion.getModelTag(),
                         modelVersion.getBundleSha256(),
-                        modelVersion.getCalibratorSha256()
+                        modelVersion.getCalibratorSha256(),
+                        false
                 );
             });
         } catch (InternalDenySignal sig) {
@@ -871,6 +1063,10 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 );
             }
             throw ex;
+        }
+
+        if (ctx.replay()) {
+            return ctx.response();
         }
 
         UUID runId = ctx.runId();

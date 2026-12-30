@@ -22,9 +22,30 @@ public interface PatientUserLinkRepository extends JpaRepository<PatientUserLink
         Instant getUpdatedAt();
     }
 
+    interface LinkedPatientRecipientView {
+        UUID getUserId();
+        String getOidcSubject();
+    }
+
     Optional<PatientUserLinkEntity> findByPatient_PatientIdAndUser_UserId(UUID patientId, UUID userId);
 
     Optional<PatientUserLinkEntity> findByPatient_PatientIdAndLinkStatus(UUID patientId, DomainEnums.LinkStatus linkStatus);
+
+    /**
+     * Resolves only (user_id, oidc_subject) for an actively linked patient via the V25 STABLE
+     * SECURITY DEFINER function bound to (patientId, sessionId, reportId) and RELEASED status,
+     * without widening public.users RLS for ROLE_clinician_reviewer.
+     */
+    @Query(
+            value = "SELECT user_id AS \"userId\", oidc_subject AS \"oidcSubject\" "
+                    + "FROM public.internal_resolve_released_patient_recipient(:patientId, :sessionId, :reportId)",
+            nativeQuery = true
+    )
+    Optional<LinkedPatientRecipientView> resolveLinkedPatientRecipient(
+            @Param("patientId") UUID patientId,
+            @Param("sessionId") UUID sessionId,
+            @Param("reportId") UUID reportId
+    );
 
     Optional<PatientUserLinkEntity> findByUser_UserIdAndLinkStatus(UUID userId, DomainEnums.LinkStatus linkStatus);
 

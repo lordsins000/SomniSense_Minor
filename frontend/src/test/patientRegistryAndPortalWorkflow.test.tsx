@@ -301,7 +301,28 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
     }
   });
 
-  it('supports full system_admin /patients registry lifecycle: list, search, cohort filter, create, duplicate 409, synthetic exclusion, link, consent, revoke & axe', async () => {
+  it('denies system_admin-only access on /patients per P1.3 role separation', async () => {
+    const fetchMock: typeof fetch = (input) => {
+      const url = extractUrl(input);
+      if (url === '/dev-auth/token') {
+        return Promise.resolve(
+          jsonResponse({
+            accessToken: createUnsignedJwt('admin.local', ['system_admin']),
+            tokenType: 'Bearer',
+            expiresInSeconds: 900,
+          }),
+        );
+      }
+      return Promise.resolve(problemResponse(403, 'FORBIDDEN', 'Forbidden', url));
+    };
+
+    await renderSignedInRoute('/patients', 'admin.local', ['system_admin'], fetchMock);
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Role Access Restricted' }),
+    ).toBeInTheDocument();
+  });
+
+  it('supports full dual-role researcher_analyst + system_admin /patients registry lifecycle: list, search, cohort filter, create, duplicate 409, synthetic exclusion, link, consent, revoke & axe', async () => {
     const patientsStore: PatientRecordResponse[] = [
       makePatient(),
       makePatient({
@@ -324,7 +345,7 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
       if (url === '/dev-auth/token') {
         return Promise.resolve(
           jsonResponse({
-            accessToken: createUnsignedJwt('admin.local', ['system_admin']),
+            accessToken: createUnsignedJwt('researcher.admin', ['researcher_analyst', 'system_admin']),
             tokenType: 'Bearer',
             expiresInSeconds: 900,
           }),
@@ -452,7 +473,12 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
       return Promise.resolve(problemResponse(404, 'UNEXPECTED_ROUTE', 'Not Found', url));
     };
 
-    const { container, user } = await renderSignedInRoute('/patients', 'admin.local', ['system_admin'], fetchMock);
+    const { container, user } = await renderSignedInRoute(
+      '/patients',
+      'researcher.admin',
+      ['researcher_analyst', 'system_admin'],
+      fetchMock,
+    );
 
     expect(
       await screen.findByRole('heading', { level: 1, name: /Patient Registry & Portal Links/i }),
@@ -511,7 +537,7 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
     expect((await axe.run(container)).violations).toHaveLength(0);
   });
 
-  it('enforces read-only /patients access for clinician_reviewer without calling admin or consent endpoints', async () => {
+  it('allows clinician_reviewer patient registry and consent governance on /patients without calling admin endpoints', async () => {
     const calledUrls: string[] = [];
     const fetchMock: typeof fetch = (input) => {
       const url = extractUrl(input);
@@ -531,6 +557,9 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
       if (url === `/api/v1/patients/${PATIENT_REAL_ID}`) {
         return Promise.resolve(jsonResponse(makePatient()));
       }
+      if (url === `/api/v1/patients/${PATIENT_REAL_ID}/consent`) {
+        return Promise.resolve(jsonResponse(makeConsentStatus({ linked: false, effectiveStatus: 'NONE', history: [] })));
+      }
       return Promise.resolve(problemResponse(403, 'FORBIDDEN', 'Forbidden', url));
     };
 
@@ -541,13 +570,10 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
     ).toBeInTheDocument();
     const directoryList = await screen.findByRole('list', { name: 'Registered tenant patients' });
     expect(within(directoryList).getByText('ADV_APSAA_1001')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Register Patient' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Register Patient' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Link Portal Account' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Grant Consent' })).not.toBeInTheDocument();
-    expect(screen.getByText(/Portal Governance Boundary/i)).toBeInTheDocument();
 
     expect(calledUrls.some((u) => u.includes('/api/v1/admin/'))).toBe(false);
-    expect(calledUrls.some((u) => u.endsWith('/consent'))).toBe(false);
   });
 
   it('supports Patient Portal role isolation, sanitized summaries, session drilldown, consent withdrawal, and axe checks', async () => {
@@ -634,13 +660,13 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
     );
 
     expect(
-      await screen.findByRole('heading', { level: 1, name: /Your research portal/i }),
+      await screen.findByRole('heading', { level: 1, name: /Welcome back/i }),
     ).toBeInTheDocument();
     expect(screen.getByText(/does not provide medical advice, diagnosis, or emergency services/i)).toBeInTheDocument();
 
     // Sidebar hides clinical/admin/research routes AND empty section headings from patient-only user
     const nav = screen.getByRole('navigation', { name: 'Primary workspace navigation' });
-    expect(within(nav).getByRole('link', { name: /Patient Portal/i })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: /My Portal/i })).toBeInTheDocument();
     expect(within(nav).queryByRole('link', { name: /Patient Registry/i })).not.toBeInTheDocument();
     expect(within(nav).queryByRole('link', { name: /Admin Governance/i })).not.toBeInTheDocument();
     expect(within(nav).queryByRole('link', { name: /Recordings/i })).not.toBeInTheDocument();
@@ -648,20 +674,16 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
     expect(within(nav).queryByText('Recordings')).not.toBeInTheDocument();
     expect(within(nav).queryByText('Analysis')).not.toBeInTheDocument();
 
-    // Wait for sanitized summary metrics
-    expect(await screen.findByText('6.25 / valid hr')).toBeInTheDocument();
-    expect(screen.getByText('8.5%')).toBeInTheDocument();
-    expect(screen.getByText('Research event rate (per valid hour)')).toBeInTheDocument();
+    // Release 1 default policy: legacy unreviewed AI summary endpoint is NOT called on Home tab.
+    expect(await screen.findByText('View your released reports')).toBeInTheDocument();
+    expect(screen.queryByText('6.25 / valid hr')).not.toBeInTheDocument();
+    expect(calledUrls.some((u) => u.includes('/api/v1/patient/summary'))).toBe(false);
 
     // Ensure sensitive clinical/internal strings never appear
     const mainText = screen.getByRole('main').textContent ?? '';
     expect(mainText).not.toMatch(/\bAHI\b/);
     expect(mainText).not.toContain('RAW_AUDIO_WAV');
     expect(mainText).not.toContain('output_npz');
-
-    // Inspect session summary drilldown
-    await user.click(screen.getByRole('button', { name: 'View summary' }));
-    expect(await screen.findByText(/Additional recording summary details/i)).toBeInTheDocument();
     expect((await axe.run(container)).violations).toHaveLength(0);
 
     // Withdraw consent workflow immediately withholds summaries
@@ -723,7 +745,7 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
       fetchUnlinked,
     );
     expect(await screen.findByText('Portal account not yet linked')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Withdraw Consent' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Withdraw sharing consent' })).not.toBeInTheDocument();
     first.unmount();
 
     const fetchSuspended: typeof fetch = (input) => {

@@ -14,6 +14,8 @@ import jakarta.persistence.Table;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 @Entity
 @Table(name = "recording_sessions")
@@ -63,6 +65,60 @@ public class RecordingSessionEntity {
     @Column(name = "tenant_id", updatable = false)
     private UUID tenantId;
 
+    @Column(name = "study_title")
+    private String studyTitle;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "study_type", nullable = false)
+    private DomainEnums.StudyType studyType = DomainEnums.StudyType.OVERNIGHT_PSG;
+
+    @Column(name = "recording_started_at")
+    private Instant recordingStartedAt;
+
+    @Column(name = "recording_ended_at")
+    private Instant recordingEndedAt;
+
+    @Column(name = "recording_timezone")
+    private String recordingTimezone;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "device_metadata_json", nullable = false, columnDefinition = "jsonb")
+    private String deviceMetadataJson = "{}";
+
+    @Column(name = "study_notes")
+    private String studyNotes;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "clinical_workflow_status", nullable = false)
+    private DomainEnums.ClinicalWorkflowStatus clinicalWorkflowStatus = DomainEnums.ClinicalWorkflowStatus.DRAFT;
+
+    @Column(name = "idempotency_key", updatable = false)
+    private String idempotencyKey;
+
+    @Column(name = "workflow_version", nullable = false)
+    private int workflowVersion = 0;
+
+    @Column(name = "clinical_review_submitted_at")
+    private Instant clinicalReviewSubmittedAt;
+
+    @Column(name = "clinical_review_submitted_by")
+    private String clinicalReviewSubmittedBy;
+
+    @Column(name = "clinical_assigned_doctor_subject")
+    private String clinicalAssignedDoctorSubject;
+
+    @Column(name = "clinical_status_updated_at")
+    private Instant clinicalStatusUpdatedAt;
+
+    @Column(name = "clinical_status_updated_by")
+    private String clinicalStatusUpdatedBy;
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+
+    @Column(name = "updated_by_subject")
+    private String updatedBySubject;
+
     protected RecordingSessionEntity() {
     }
 
@@ -110,7 +166,88 @@ public class RecordingSessionEntity {
     public Instant getPurgeDueAt() { return purgeDueAt; }
     public Instant getPurgedAt() { return purgedAt; }
     public Instant getIngestedAt() { return ingestedAt; }
+    public void updateStudyMetadata(
+            String studyTitle,
+            DomainEnums.StudyType studyType,
+            Instant recordingStartedAt,
+            Instant recordingEndedAt,
+            String recordingTimezone,
+            String deviceMetadataJson,
+            String studyNotes,
+            String actorSubject
+    ) {
+        this.studyTitle = trimToNull(studyTitle);
+        if (studyType != null) {
+            this.studyType = studyType;
+        }
+        this.recordingStartedAt = recordingStartedAt;
+        this.recordingEndedAt = recordingEndedAt;
+        this.recordingTimezone = trimToNull(recordingTimezone);
+        if (deviceMetadataJson != null && !deviceMetadataJson.isBlank()) {
+            this.deviceMetadataJson = deviceMetadataJson;
+        }
+        this.studyNotes = trimToNull(studyNotes);
+        this.updatedBySubject = trimToNull(actorSubject);
+        this.updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    public void setIdempotencyKey(String idempotencyKey) {
+        this.idempotencyKey = trimToNull(idempotencyKey);
+    }
+
+    public void setClinicalWorkflowStatus(DomainEnums.ClinicalWorkflowStatus clinicalWorkflowStatus) {
+        if (clinicalWorkflowStatus != null) {
+            this.clinicalWorkflowStatus = clinicalWorkflowStatus;
+            this.updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        }
+    }
+
+    public void transitionClinicalWorkflow(
+            DomainEnums.ClinicalWorkflowStatus nextStatus,
+            String actorSubject,
+            String assignedDoctorSubject,
+            boolean submittingForReview
+    ) {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        this.clinicalWorkflowStatus = nextStatus;
+        this.workflowVersion += 1;
+        this.clinicalStatusUpdatedAt = now;
+        this.clinicalStatusUpdatedBy = trimToNull(actorSubject);
+        if (submittingForReview) {
+            this.clinicalReviewSubmittedAt = now;
+            this.clinicalReviewSubmittedBy = trimToNull(actorSubject);
+        }
+        if (assignedDoctorSubject != null) {
+            this.clinicalAssignedDoctorSubject = trimToNull(assignedDoctorSubject);
+        }
+        this.updatedAt = now;
+    }
+
+    public int getWorkflowVersion() { return workflowVersion; }
+    public Instant getClinicalReviewSubmittedAt() { return clinicalReviewSubmittedAt; }
+    public String getClinicalReviewSubmittedBy() { return clinicalReviewSubmittedBy; }
+    public String getClinicalAssignedDoctorSubject() { return clinicalAssignedDoctorSubject; }
+    public Instant getClinicalStatusUpdatedAt() { return clinicalStatusUpdatedAt; }
+    public String getClinicalStatusUpdatedBy() { return clinicalStatusUpdatedBy; }
+
+    private static String trimToNull(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
     public Instant getFinalizedAt() { return finalizedAt; }
     public void setFinalizedAt(Instant finalizedAt) { this.finalizedAt = finalizedAt; }
     public boolean isFinalized() { return finalizedAt != null; }
+    public String getStudyTitle() { return studyTitle; }
+    public DomainEnums.StudyType getStudyType() { return studyType; }
+    public Instant getRecordingStartedAt() { return recordingStartedAt; }
+    public Instant getRecordingEndedAt() { return recordingEndedAt; }
+    public String getRecordingTimezone() { return recordingTimezone; }
+    public String getDeviceMetadataJson() { return deviceMetadataJson; }
+    public String getStudyNotes() { return studyNotes; }
+    public DomainEnums.ClinicalWorkflowStatus getClinicalWorkflowStatus() { return clinicalWorkflowStatus; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public Instant getUpdatedAt() { return updatedAt; }
+    public String getUpdatedBySubject() { return updatedBySubject; }
 }

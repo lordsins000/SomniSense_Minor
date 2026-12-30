@@ -251,6 +251,7 @@ class M1C4EndToEndWorkflowIntegrationTest {
         reg.add("somnisense.simulator.connect-timeout-seconds", () -> "2");
         reg.add("somnisense.simulator.request-timeout-seconds", () -> "10");
         reg.add("somnisense.inference.enabled", () -> "true");
+        reg.add("somnisense.inference.runtime-bundles-root", M1C4EndToEndWorkflowIntegrationTest::resolveRuntimeBundlesRoot);
         reg.add("somnisense.inference.base-url", () -> "http://127.0.0.1:" + infPort);
         reg.add("somnisense.inference.internal-service-token", () -> TEST_INF_TOKEN);
         reg.add("somnisense.inference.connect-timeout-seconds", () -> "2");
@@ -510,7 +511,7 @@ class M1C4EndToEndWorkflowIntegrationTest {
         mockMvc.perform(post("/api/v1/sessions/" + sid + "/quality-check").header("Authorization", "Bearer " + token))
                 .andExpect(status().isCreated());
 
-        // Shut down real :8090 inference process -> /quality-check returns 504 & /runs transitions FAILED cleanly
+        // Shut down real :8090 inference process -> /quality-check returns 504 & /runs fails closed (503 RUNTIME_BUNDLE_UNVERIFIED) without fabricating results
         inferenceProcess.destroyForcibly();
         inferenceProcess.waitFor();
         try {
@@ -518,39 +519,18 @@ class M1C4EndToEndWorkflowIntegrationTest {
                     .andExpect(status().isGatewayTimeout())
                     .andExpect(jsonPath("$.errorCode").value("INFERENCE_SERVICE_UNREACHABLE_OR_TIMEOUT"));
 
-            String runId = objectMapper.readTree(
-                    mockMvc.perform(post("/api/v1/sessions/" + sid + "/runs").header("Authorization", "Bearer " + token))
-                            .andExpect(status().isAccepted())
-                            .andReturn().getResponse().getContentAsString()
-            ).get("runId").asString();
-            JsonNode failedRun = pollRunUntilTerminal(token, sid, runId);
-            assertThat(failedRun.get("jobStatus").asString()).isEqualTo("FAILED");
-            assertThat(failedRun.get("errorCode").asString()).isEqualTo("INFERENCE_SERVICE_UNREACHABLE_OR_TIMEOUT");
-
-            PredictionRunEntity entity = DbContextHolder.runWithContext(
-                    DbExecutionContext.authenticatedUser(
-                            IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
-                            null,
-                            "researcher_c4_down",
-                            Set.of("ROLE_researcher_analyst"),
-                            null,
-                            null
-                    ),
-                    () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
-                            .execute(s -> runRepository.findById(UUID.fromString(runId)).orElseThrow())
-            );
-            assertThat(entity.getOutputNpzKey()).isNull();
+            mockMvc.perform(post("/api/v1/sessions/" + sid + "/runs").header("Authorization", "Bearer " + token))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.errorCode").value("RUNTIME_BUNDLE_UNVERIFIED"));
+            mockMvc.perform(get("/api/v1/sessions/" + sid + "/runs").header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(0));
         } finally {
             inferenceProcess = startInferenceProcess(infPort);
             waitForHealth(infPort, "/internal/v1/readiness", TEST_INF_TOKEN);
         }
 
-        // Terminal run failure transitions the sole-run session to FAILED cleanly; verify same-session retry rejects 409 SESSION_NOT_ELIGIBLE
-        // while a fresh session succeeds cleanly after :8090 recovery
-        mockMvc.perform(post("/api/v1/sessions/" + sid + "/runs").header("Authorization", "Bearer " + token))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("SESSION_NOT_ELIGIBLE"));
-
+        // After :8090 recovery, a fresh session succeeds cleanly end-to-end with real P6B inference
         String sidRecovered = createSession(token, "ADV_SIM_8406", "SYNTHETIC_SIM", "CONTRACT_A_RETROSPECTIVE", 20.0);
         uploadStream(token, sidRecovered, "RAW_AUDIO_WAV", "w.wav", buildHarmonicWavPcm16(4000, 20));
         uploadStream(token, sidRecovered, "SPO2_1HZ_CSV", "s.csv", buildSpo2Csv(20, false, false));
@@ -627,12 +607,12 @@ class M1C4EndToEndWorkflowIntegrationTest {
                 "/api/v1/sessions/" + sidRealAudio + "/runs/" + audioOnlyRunId + "/timeline"
         }) {
             mockMvc.perform(get(readPath).header("Authorization", "Bearer " + assignedReviewer)).andExpect(status().isOk());
-            // D2: system_admin without active X-Tenant-ID receives 404 under FORCE RLS; explicit X-Tenant-ID grants tenant-scoped read
-            mockMvc.perform(get(readPath).header("Authorization", "Bearer " + admin)).andExpect(status().isNotFound());
+            // P1.3 F-015a: pure system_admin has no implicit clinical read authority with or without X-Tenant-ID
+            mockMvc.perform(get(readPath).header("Authorization", "Bearer " + admin)).andExpect(status().isForbidden());
             mockMvc.perform(get(readPath)
                             .header("Authorization", "Bearer " + admin)
                             .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
-                    .andExpect(status().isOk());
+                    .andExpect(status().isForbidden());
             mockMvc.perform(get(readPath).header("Authorization", "Bearer " + unassignedReviewer)).andExpect(status().isForbidden());
             mockMvc.perform(get(readPath).header("Authorization", "Bearer " + tokenB)).andExpect(status().isForbidden());
         }
@@ -729,12 +709,20 @@ class M1C4EndToEndWorkflowIntegrationTest {
                         .andReturn().getResponse().getContentAsString()
         ).get("qcId").asString();
 
-        var runModelId = DbContextHolder.runWithContext(adminRlsCtx, () ->
+        var researcherARlsCtx = DbExecutionContext.authenticatedUser(
+                IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                null,
+                "researcher_c4_sec_a",
+                Set.of("ROLE_researcher_analyst"),
+                null,
+                null
+        );
+        var runModelId = DbContextHolder.runWithContext(researcherARlsCtx, () ->
                 new org.springframework.transaction.support.TransactionTemplate(txManager).execute(s ->
                         runRepository.findByRunIdAndSession_SessionId(
                                         UUID.fromString(audioOnlyRunId), UUID.fromString(sidRealAudio))
                                 .orElseThrow().getModelVersion().getModelVersionId()));
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> DbContextHolder.runWithContextVoid(adminRlsCtx, () ->
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> DbContextHolder.runWithContextVoid(researcherARlsCtx, () ->
                 new org.springframework.transaction.support.TransactionTemplate(txManager).executeWithoutResult(s -> {
                     Connection conn = org.springframework.jdbc.datasource.DataSourceUtils.getConnection(dataSource);
                     try (Statement st = conn.createStatement()) {
@@ -749,7 +737,7 @@ class M1C4EndToEndWorkflowIntegrationTest {
                     }
                 }))).hasMessageContaining("fk_prediction_runs_session_quality");
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> DbContextHolder.runWithContextVoid(adminRlsCtx, () ->
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> DbContextHolder.runWithContextVoid(researcherARlsCtx, () ->
                 new org.springframework.transaction.support.TransactionTemplate(txManager).executeWithoutResult(s -> {
                     Connection conn = org.springframework.jdbc.datasource.DataSourceUtils.getConnection(dataSource);
                     try (Statement st = conn.createStatement()) {

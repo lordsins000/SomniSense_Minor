@@ -69,7 +69,14 @@ class InferenceRetryPolicyTest {
                 Arguments.of("unknown failure", new IllegalStateException("unknown"), FailureClass.AMBIGUOUS, ExecutionPhase.BEFORE_DISPATCH),
                 Arguments.of("ownership uncertain overrides safe connect retry", new FastApiInferenceClient.InferenceConnectException("connect"), FailureClass.AMBIGUOUS, ExecutionPhase.OWNERSHIP_UNCERTAIN),
                 Arguments.of("nested safe connection cause", new IllegalStateException("wrapper", new FastApiInferenceClient.InferenceConnectException("connect")), FailureClass.TRANSIENT, ExecutionPhase.REQUEST_SENT),
-                Arguments.of("nested ambiguous read timeout", new IllegalStateException("wrapper", new FastApiInferenceClient.InferenceReadTimeoutException("timeout")), FailureClass.AMBIGUOUS, ExecutionPhase.REQUEST_SENT)
+                Arguments.of("nested ambiguous read timeout", new IllegalStateException("wrapper", new FastApiInferenceClient.InferenceReadTimeoutException("timeout")), FailureClass.AMBIGUOUS, ExecutionPhase.REQUEST_SENT),
+                Arguments.of("storage failure wrapping IOException", new ApiExceptions.StorageFailureException("storage io", new java.io.IOException("disk io")), FailureClass.AMBIGUOUS, ExecutionPhase.RESPONSE_RECEIVED),
+                Arguments.of("storage failure wrapping AccessDeniedException", new ApiExceptions.StorageFailureException("storage io", new java.nio.file.AccessDeniedException("a", "b", "acl")), FailureClass.AMBIGUOUS, ExecutionPhase.RESPONSE_RECEIVED),
+                Arguments.of("storage failure wrapping FileSystemException", new ApiExceptions.StorageFailureException("storage io", new java.nio.file.FileSystemException("a", "b", "sharing")), FailureClass.AMBIGUOUS, ExecutionPhase.RESPONSE_RECEIVED),
+                Arguments.of("storage failure wrapping AtomicMoveNotSupportedException", new ApiExceptions.StorageFailureException("storage io", new java.nio.file.AtomicMoveNotSupportedException("a", "b", "unsupported")), FailureClass.AMBIGUOUS, ExecutionPhase.RESPONSE_RECEIVED),
+                // Documented nuance (policy unchanged in P1.2B): classify() traverses nested causes and
+                // returns PERMANENT if any nested cause matches a permanent exception type.
+                Arguments.of("storage failure with nested PERMANENT cause stays PERMANENT per existing traversal", new ApiExceptions.StorageFailureException("storage io", new java.io.IOException("wrap", new IllegalArgumentException("bad"))), FailureClass.PERMANENT, ExecutionPhase.RESPONSE_RECEIVED)
         );
     }
 

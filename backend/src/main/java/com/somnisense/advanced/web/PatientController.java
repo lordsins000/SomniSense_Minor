@@ -13,6 +13,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -35,17 +36,19 @@ public class PatientController {
     }
 
     @GetMapping
-    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer','system_admin')")
+    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer')")
     public List<ApiDtos.PatientRecordResponse> listPatients(
             @RequestParam(required = false) DomainEnums.CohortOrigin cohortOrigin,
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "100") int limit,
             @RequestHeader(value = "X-Tenant-ID", required = false) UUID tenantId,
             Authentication authentication
     ) {
-        return patientRegistryService.listPatients(cohortOrigin, authentication);
+        return patientRegistryService.listPatients(cohortOrigin, q, limit, authentication);
     }
 
     @PostMapping
-    @PreAuthorize("hasAnyRole('researcher_analyst','system_admin')")
+    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer')")
     public ResponseEntity<ApiDtos.PatientRecordResponse> createPatient(
             @Valid @RequestBody ApiDtos.CreatePatientRequest request,
             @RequestHeader(value = "X-Tenant-ID", required = false) UUID tenantId,
@@ -58,7 +61,7 @@ public class PatientController {
     }
 
     @GetMapping("/{patientId}")
-    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer','system_admin')")
+    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer')")
     public ApiDtos.PatientRecordResponse getPatient(
             @PathVariable UUID patientId,
             @RequestHeader(value = "X-Tenant-ID", required = false) UUID tenantId,
@@ -67,8 +70,19 @@ public class PatientController {
         return patientRegistryService.getPatient(patientId, authentication);
     }
 
+    @PutMapping("/{patientId}")
+    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer')")
+    public ApiDtos.PatientRecordResponse updatePatient(
+            @PathVariable UUID patientId,
+            @Valid @RequestBody ApiDtos.UpdatePatientRequest request,
+            @RequestHeader(value = "X-Tenant-ID", required = false) UUID tenantId,
+            Authentication authentication
+    ) {
+        return patientRegistryService.updatePatient(patientId, request, tenantId, authentication);
+    }
+
     @GetMapping("/{patientId}/consent")
-    @PreAuthorize("hasAnyRole('researcher_analyst','system_admin')")
+    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer')")
     public ApiDtos.PatientConsentStatusResponse getPatientConsent(
             @PathVariable UUID patientId,
             @RequestHeader(value = "X-Tenant-ID", required = false) UUID tenantId,
@@ -78,7 +92,7 @@ public class PatientController {
     }
 
     @PostMapping("/{patientId}/consent")
-    @PreAuthorize("hasAnyRole('researcher_analyst','system_admin')")
+    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer')")
     public ResponseEntity<ApiDtos.PatientConsentStatusResponse> recordPatientConsent(
             @PathVariable UUID patientId,
             @Valid @RequestBody ApiDtos.RecordPatientConsentRequest request,

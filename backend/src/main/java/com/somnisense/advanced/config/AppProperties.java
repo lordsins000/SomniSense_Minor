@@ -10,8 +10,33 @@ public record AppProperties(
         StorageProperties storage,
         SecurityProperties security,
         AsyncProperties async,
-        InferenceProperties inference
+        InferenceProperties inference,
+        PortalProperties portal
 ) {
+    @ConstructorBinding
+    public AppProperties {
+        if (portal == null) {
+            portal = new PortalProperties(false);
+        }
+    }
+
+    public AppProperties(
+            StorageProperties storage,
+            SecurityProperties security,
+            AsyncProperties async,
+            InferenceProperties inference
+    ) {
+        this(storage, security, async, inference, new PortalProperties(false));
+    }
+
+    public PortalProperties effectivePortal() {
+        return portal != null ? portal : new PortalProperties(false);
+    }
+
+    public record PortalProperties(
+            boolean legacyAiSummaryEnabled
+    ) {
+    }
     /**
      * Resolve a configured path consistently across working directories (repo root vs backend/ subdir).
      * Absolute paths are normalized directly; relative paths anchor to the repository root when running

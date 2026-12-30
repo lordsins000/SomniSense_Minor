@@ -260,13 +260,27 @@ def _save_npz_atomic(storage_root: Path, output_npz_uri: str, arrays: dict[str, 
     target = resolve_contained_path(storage_root, output_npz_uri, must_exist=False, forbid_staging=True)
     if not target.name.lower().endswith(".npz"):
         raise InternalSecurityError(400, "INVALID_NPZ_EXTENSION", "output_npz_uri must end with .npz.")
-    target.parent.mkdir(parents=True, exist_ok=True)
     staging_dir = storage_root / ".staging"
+    projected_tmp_len = len(str(staging_dir / "i_xxxxxxxx.tmp"))
+    if os.name == "nt" and (len(str(target)) >= 255 or projected_tmp_len >= 255):
+        raise InternalSecurityError(
+            400,
+            "WINDOWS_PATH_TOO_LONG",
+            "Output artifact path exceeds Windows MAX_PATH (255 chars); use a shorter storage root.",
+        )
+    target.parent.mkdir(parents=True, exist_ok=True)
     staging_dir.mkdir(parents=True, exist_ok=True)
 
-    fd, tmp_name = tempfile.mkstemp(prefix="infer_", suffix=".npz.tmp", dir=str(staging_dir))
+    fd, tmp_name = tempfile.mkstemp(prefix="i_", suffix=".tmp", dir=str(staging_dir))
     os.close(fd)
     tmp_path = Path(tmp_name)
+    if os.name == "nt" and len(str(tmp_path)) >= 255:
+        tmp_path.unlink(missing_ok=True)
+        raise InternalSecurityError(
+            400,
+            "WINDOWS_PATH_TOO_LONG",
+            "Output artifact path exceeds Windows MAX_PATH (255 chars); use a shorter storage root.",
+        )
     try:
         with open(tmp_path, "wb") as fh:
             np.savez(fh, **arrays)

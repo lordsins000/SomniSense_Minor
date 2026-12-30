@@ -81,14 +81,88 @@ public class SessionRevocationService {
         if (user == null || user.getOidcSubject() == null || user.getOidcSubject().isBlank()) {
             return 0;
         }
+        String oidcIssuer = user.getOidcIssuer() != null ? user.getOidcIssuer().trim() : null;
         String principalName = user.getOidcSubject().trim();
         Integer count = DbContextHolder.runWithContext(DbExecutionContext.bffSessionStore(), () -> {
             if (bffRequiresNewTx != null) {
-                return bffRequiresNewTx.execute(status -> doRevokeAllForPrincipal(principalName));
+                return bffRequiresNewTx.execute(status ->
+                        (oidcIssuer != null && !oidcIssuer.isEmpty())
+                                ? doRevokeAllForIssuerAndSubject(oidcIssuer, principalName)
+                                : doRevokeAllForPrincipal(principalName));
             }
-            return doRevokeAllForPrincipal(principalName);
+            return (oidcIssuer != null && !oidcIssuer.isEmpty())
+                    ? doRevokeAllForIssuerAndSubject(oidcIssuer, principalName)
+                    : doRevokeAllForPrincipal(principalName);
         });
         return count != null ? count : 0;
+    }
+
+    private int doRevokeAllForIssuerAndSubject(String oidcIssuer, String oidcSubject) {
+        JdbcOperations jdbc = jdbcProvider.getIfAvailable();
+        if (jdbc != null) {
+            // Serialize with JdbcOidcSessionRegistry.doSaveSessionInformation on the same principalName lock key
+            // to eliminate the TOCTOU window between COUNT(*) and principal-wide cleanup.
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, oidcSubject);
+        }
+        Set<String> sessionIds = new LinkedHashSet<>();
+        JdbcOidcSessionRegistry oidcRegistry = oidcSessionRegistryProvider.getIfAvailable();
+        boolean otherIssuerSharesSubject = false;
+        if (oidcRegistry != null) {
+            sessionIds.addAll(oidcRegistry.removeAllByIssuerAndSubject(oidcIssuer, oidcSubject));
+            otherIssuerSharesSubject = oidcRegistry.hasSessionsForOtherIssuer(oidcIssuer, oidcSubject);
+        } else if (jdbc != null) {
+            sessionIds.addAll(jdbc.queryForList(
+                    "SELECT client_session_id FROM oidc_provider_sessions WHERE oidc_issuer = ? AND oidc_subject = ?",
+                    String.class,
+                    oidcIssuer,
+                    oidcSubject
+            ));
+            jdbc.update(
+                    "DELETE FROM oidc_provider_sessions WHERE oidc_issuer = ? AND oidc_subject = ?",
+                    oidcIssuer,
+                    oidcSubject
+            );
+            Integer otherCount = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM oidc_provider_sessions WHERE principal_name = ? AND oidc_issuer <> '' AND oidc_issuer <> ?",
+                    Integer.class,
+                    oidcSubject,
+                    oidcIssuer
+            );
+            otherIssuerSharesSubject = otherCount != null && otherCount > 0;
+        }
+
+        FindByIndexNameSessionRepository<? extends Session> repo = sessionRepositoryProvider.getIfAvailable();
+        if (!otherIssuerSharesSubject) {
+            // No other issuer shares this principal_name: safe to clean matching indexed & authorized-client rows.
+            if (repo != null) {
+                sessionIds.addAll(repo.findByPrincipalName(oidcSubject).keySet());
+            }
+            for (String sessionId : sessionIds) {
+                if (repo != null) {
+                    repo.deleteById(sessionId);
+                }
+                if (jdbc != null) {
+                    jdbc.update("DELETE FROM spring_session WHERE session_id = ?", sessionId);
+                }
+            }
+            if (jdbc != null) {
+                jdbc.update("DELETE FROM spring_session WHERE principal_name = ?", oidcSubject);
+                jdbc.update("DELETE FROM oauth2_authorized_client WHERE principal_name = ?", oidcSubject);
+            } else {
+                doRemoveAuthorizedClient(oidcSubject);
+            }
+        } else {
+            // Preserve sessions and authorized client owned by another issuer sharing the same raw sub.
+            for (String sessionId : sessionIds) {
+                if (repo != null) {
+                    repo.deleteById(sessionId);
+                }
+                if (jdbc != null) {
+                    jdbc.update("DELETE FROM spring_session WHERE session_id = ?", sessionId);
+                }
+            }
+        }
+        return sessionIds.size();
     }
 
     private int doRevokeAllForPrincipal(String principalName) {

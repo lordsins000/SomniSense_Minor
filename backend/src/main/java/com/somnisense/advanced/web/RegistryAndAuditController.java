@@ -44,7 +44,7 @@ public class RegistryAndAuditController {
     }
 
     @GetMapping("/models")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer','ml_operator','system_admin')")
     @Transactional
     public List<ApiDtos.ModelVersionResponse> listModels(Authentication auth) {
         auditService.record(auth, "MODEL_LIST", "registry:models", DomainEnums.AuditOutcome.ALLOW);

@@ -242,23 +242,22 @@ describe('M1-D4 Recording Detail cross-links & zero automatic execution', () => 
     renderAuthenticatedApp({ initialRoute: `/recordings/${SESSION_A_ID}` });
     await authenticateViaDialog(user);
 
-    expect(await screen.findByText('ADV_SIM_0001')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'ADV_SIM_0001' })).toBeInTheDocument();
     const main = within(screen.getByRole('main'));
-    expect(main.getByRole('link', { name: 'Open in Simulator' })).toHaveAttribute(
-      'href',
-      `/simulator?sessionId=${SESSION_A_ID}`,
-    );
-    expect(main.getByRole('link', { name: 'Signal Quality' })).toHaveAttribute(
+    expect(main.getByRole('link', { name: 'Quality Check' })).toHaveAttribute(
       'href',
       `/signal-quality?sessionId=${SESSION_A_ID}`,
     );
-    expect(main.getByRole('link', { name: 'Inference Runs' })).toHaveAttribute(
+    expect(main.getByRole('link', { name: 'AI Analysis' })).toHaveAttribute(
       'href',
       `/inference-runs?sessionId=${SESSION_A_ID}`,
     );
+    // Zero automatic POST/mutation executions on load (read-only status checks are expected for guided stepper)
     expect(
       fetchSpy.mock.calls.every(
-        ([input]) => !extractUrl(input).includes('quality') && !extractUrl(input).includes('/runs'),
+        ([input, init]) =>
+          ((init?.method ?? 'GET') === 'GET') ||
+          (!extractUrl(input).includes('quality') && !extractUrl(input).includes('/runs')),
       ),
     ).toBe(true);
   });
@@ -278,10 +277,10 @@ describe('M1-D4 Recording Detail cross-links & zero automatic execution', () => 
     renderAuthenticatedApp({ initialRoute: `/recordings/${SESSION_UNFINALIZED_ID}` });
     await authenticateViaDialog(user);
 
-    await screen.findByText('ADV_SIM_0001');
+    await screen.findByRole('heading', { level: 1, name: 'ADV_SIM_0001' });
     const main = within(screen.getByRole('main'));
-    expect(main.queryByRole('link', { name: 'Signal Quality' })).not.toBeInTheDocument();
-    expect(main.queryByRole('link', { name: 'Inference Runs' })).not.toBeInTheDocument();
+    expect(main.queryByRole('link', { name: 'Quality Check' })).not.toBeInTheDocument();
+    expect(main.queryByRole('link', { name: 'AI Analysis' })).not.toBeInTheDocument();
   });
 });
 
@@ -311,6 +310,9 @@ describe('M1-D4 Signal Quality Workflow', () => {
       expect(url).not.toMatch(/8090|8091|\/timeline/);
 
       if (url === '/api/v1/sessions') return Promise.resolve(jsonResponse(sessions));
+      if (url.endsWith('/assets') && method === 'GET') {
+        return Promise.resolve(jsonResponse([]));
+      }
       if (url === `/api/v1/sessions/${SESSION_UNFINALIZED_ID}` && method === 'GET') {
         return Promise.resolve(jsonResponse(sessions[0]));
       }
@@ -363,7 +365,7 @@ describe('M1-D4 Signal Quality Workflow', () => {
     expect(
       screen.getAllByText(/Session must be explicitly finalized before quality assessment\./).length,
     ).toBeGreaterThanOrEqual(1);
-    expect(screen.getByRole('link', { name: /Inspect \/ Finalize in Recordings/ })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Inspect \/ Finalize Study/ })).toHaveAttribute(
       'href',
       `/recordings/${SESSION_UNFINALIZED_ID}`,
     );
@@ -413,6 +415,7 @@ describe('M1-D4 Signal Quality Workflow', () => {
       const url = extractUrl(input);
       if (url === '/api/v1/sessions') return Promise.resolve(jsonResponse([makeSession()]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}`) return Promise.resolve(jsonResponse(makeSession()));
+      if (url === `/api/v1/sessions/${SESSION_A_ID}/assets`) return Promise.resolve(jsonResponse([]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}/quality`) return Promise.resolve(jsonResponse([makeQc()]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}/quality-check`) {
         if (mode === '501') {
@@ -483,6 +486,9 @@ describe('M1-D4 Inference Runs Lifecycle, Polling, Abstention & Provenance', () 
       if (url === '/api/v1/models') return Promise.resolve(jsonResponse([makeModel()]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}` && method === 'GET') {
         return Promise.resolve(jsonResponse(makeSession()));
+      }
+      if (url === `/api/v1/sessions/${SESSION_A_ID}/assets` && method === 'GET') {
+        return Promise.resolve(jsonResponse([]));
       }
       if (url === `/api/v1/sessions/${SESSION_A_ID}/quality`) {
         return Promise.resolve(jsonResponse(hasQc ? [makeQc()] : []));
@@ -593,6 +599,9 @@ describe('M1-D4 Inference Runs Lifecycle, Polling, Abstention & Provenance', () 
       if (url === `/api/v1/sessions/${SESSION_A_ID}` && method === 'GET') {
         return Promise.resolve(jsonResponse(makeSession()));
       }
+      if (url === `/api/v1/sessions/${SESSION_A_ID}/assets` && method === 'GET') {
+        return Promise.resolve(jsonResponse([]));
+      }
       if (url === `/api/v1/sessions/${SESSION_A_ID}/quality`) {
         return Promise.resolve(jsonResponse([makeQc()]));
       }
@@ -689,6 +698,9 @@ describe('M1-D4 Inference Runs Lifecycle, Polling, Abstention & Provenance', () 
       if (url === `/api/v1/sessions/${SESSION_A_ID}`) {
         return Promise.resolve(jsonResponse(makeSession({ cohortOrigin: 'APSAA_V2' })));
       }
+      if (url === `/api/v1/sessions/${SESSION_A_ID}/assets`) {
+        return Promise.resolve(jsonResponse([]));
+      }
       if (url === `/api/v1/sessions/${SESSION_A_ID}/quality`) {
         return Promise.resolve(jsonResponse([makeQc()]));
       }
@@ -747,6 +759,7 @@ describe('M1-D4 Inference Runs Lifecycle, Polling, Abstention & Provenance', () 
         return Promise.resolve(jsonResponse([makeModel()]));
       }
       if (url === `/api/v1/sessions/${SESSION_A_ID}`) return Promise.resolve(jsonResponse(makeSession()));
+      if (url === `/api/v1/sessions/${SESSION_A_ID}/assets`) return Promise.resolve(jsonResponse([]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}/quality`) return Promise.resolve(jsonResponse([makeQc()]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}/runs`) {
         runsGetCount += 1;
@@ -810,13 +823,14 @@ describe('M1-D4 Inference Runs Lifecycle, Polling, Abstention & Provenance', () 
 });
 
 describe('M1-D4 Role Authorization & Sign-Out Security Hygiene', () => {
-  it('allows clinician_reviewer & system_admin read-only inspection without trigger forms, and denies ml_operator', async () => {
+  it('allows clinician_reviewer read-only inspection without trigger forms, and denies system_admin and ml_operator', async () => {
     const user = userEvent.setup();
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = extractUrl(input);
       if (url === '/api/v1/sessions') return Promise.resolve(jsonResponse([makeSession()]));
       if (url === '/api/v1/models') return Promise.resolve(jsonResponse([makeModel()]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}`) return Promise.resolve(jsonResponse(makeSession()));
+      if (url === `/api/v1/sessions/${SESSION_A_ID}/assets`) return Promise.resolve(jsonResponse([]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}/quality`) return Promise.resolve(jsonResponse([makeQc()]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}/runs`) return Promise.resolve(jsonResponse([makeRun()]));
       if (url.endsWith('/events')) return Promise.resolve(jsonResponse([makeEvent()]));
@@ -834,15 +848,16 @@ describe('M1-D4 Role Authorization & Sign-Out Security Hygiene', () => {
     expect(screen.queryByRole('button', { name: 'Run Signal Quality Check' })).not.toBeInTheDocument();
     first.unmount();
 
-    // 2. system_admin can inspect /inference-runs read-only
+    // 2. system_admin is denied /inference-runs per P1.3 role separation
     const second = renderAuthenticatedApp({
       initialRoute: `/inference-runs?sessionId=${SESSION_A_ID}`,
       subject: 'admin.gamma',
       roles: ['system_admin'],
     });
     await authenticateViaDialog(user);
-    expect(await screen.findByText('Audio Branch Active (>=1s)')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Review & Initiate AI Inference' })).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Role Access Restricted' }),
+    ).toBeInTheDocument();
     second.unmount();
 
     // 3. ml_operator is denied on both routes
@@ -868,6 +883,7 @@ describe('M1-D4 Role Authorization & Sign-Out Security Hygiene', () => {
       if (url === '/api/v1/sessions') return Promise.resolve(jsonResponse([makeSession()]));
       if (url === '/api/v1/models') return Promise.resolve(jsonResponse([makeModel()]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}`) return Promise.resolve(jsonResponse(makeSession()));
+      if (url === `/api/v1/sessions/${SESSION_A_ID}/assets`) return Promise.resolve(jsonResponse([]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}/quality`) return Promise.resolve(jsonResponse([makeQc()]));
       if (url === `/api/v1/sessions/${SESSION_A_ID}/runs`) return Promise.resolve(jsonResponse([makeRun()]));
       if (url.endsWith('/events')) return Promise.resolve(jsonResponse([makeEvent()]));

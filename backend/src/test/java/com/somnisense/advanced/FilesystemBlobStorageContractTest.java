@@ -82,15 +82,18 @@ class FilesystemBlobStorageContractTest {
 
         assertThatThrownBy(() -> storage.stageValidatedStream(new ByteArrayInputStream(payload), 2, ignored -> 4000))
                 .isInstanceOf(ApiExceptions.PayloadTooLargeException.class);
+        IOException injectedReadFailure = new IOException("injected read failure");
         InputStream interrupted = new InputStream() {
             private boolean sent;
             @Override public int read() throws IOException {
                 if (!sent) { sent = true; return 'x'; }
-                throw new IOException("injected read failure");
+                throw injectedReadFailure;
             }
         };
         assertThatThrownBy(() -> storage.stageValidatedStream(interrupted, 1024, ignored -> 4000))
-                .isInstanceOf(ApiExceptions.StorageFailureException.class);
+                .isInstanceOf(ApiExceptions.StorageFailureException.class)
+                .hasMessage("Failed to stage stream asset securely.")
+                .hasCauseReference(injectedReadFailure);
         try (var files = Files.list(root.resolve(".staging"))) {
             assertThat(files).isEmpty();
         }

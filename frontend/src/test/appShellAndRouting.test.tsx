@@ -37,7 +37,7 @@ describe('Application shell and routing', () => {
       expect(
         screen.getByRole('region', { name: 'Research prototype disclaimer' }),
       ).toHaveTextContent(
-        'NON-CLINICAL RESEARCH PROTOTYPE ONLY — NOT FOR DIAGNOSTIC OR SCREENING USE',
+        /Non-clinical research prototype/i,
       );
       expect(screen.getByRole('link', { name: 'Skip to main content' })).toHaveAttribute(
         'href',
@@ -65,10 +65,10 @@ describe('Application shell and routing', () => {
     renderAtRoute('/workspace');
 
     const nav = screen.getByRole('navigation', { name: 'Primary workspace navigation' });
-    const overviewLink = within(nav).getByRole('link', { name: 'Overview' });
+    const overviewLink = within(nav).getByRole('link', { name: 'Dashboard' });
     expect(overviewLink).toHaveAttribute('aria-current', 'page');
 
-    const researchLink = within(nav).getByRole('link', { name: /Research/ });
+    const researchLink = within(nav).getByRole('link', { name: /Research Models/ });
     await user.click(researchLink);
 
     expect(researchLink).toHaveAttribute('aria-current', 'page');
@@ -80,33 +80,34 @@ describe('Application shell and routing', () => {
     expect(settingsLink).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument();
 
-    const eventAnalysisLink = within(nav).getByRole('link', { name: /Event Analysis/ });
+    const eventAnalysisLink = within(nav).getByRole('link', { name: /Research Results/ });
     await user.click(eventAnalysisLink);
     expect(eventAnalysisLink).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument();
 
-    const signalQualityLink = within(nav).getByRole('link', { name: /Signal Quality/ });
+    const signalQualityLink = within(nav).getByRole('link', { name: /Recording Quality/ });
     await user.click(signalQualityLink);
     expect(signalQualityLink).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument();
 
-    const inferenceRunsLink = within(nav).getByRole('link', { name: /Inference Runs/ });
+    const inferenceRunsLink = within(nav).getByRole('link', { name: /Processing Status/ });
     await user.click(inferenceRunsLink);
     expect(inferenceRunsLink).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument();
 
-    const simulatorLink = within(nav).getByRole('link', { name: /Virtual Simulator/ });
+    await user.click(within(nav).getByRole('button', { name: /Advanced Tools/i }));
+    const simulatorLink = within(nav).getByRole('link', { name: /Optional Simulator/ });
     await user.click(simulatorLink);
     expect(simulatorLink).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument();
 
-    const recordingsLink = within(nav).getByRole('link', { name: /Recordings/ });
+    const recordingsLink = within(nav).getByRole('link', { name: /Studies & Uploads/ });
     await user.click(recordingsLink);
     expect(recordingsLink).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('link', { name: 'Return to Overview' }));
-    expect(screen.getByRole('heading', { level: 1, name: 'Welcome. Choose your portal.' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Sleep-study research, made clear.' })).toBeInTheDocument();
   });
 
   it('marks all M2-D navigation modules as active routes', () => {
@@ -125,6 +126,6 @@ describe('Application shell and routing', () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole('link', { name: 'Return to Overview' }));
-    expect(screen.getByRole('heading', { level: 1, name: 'Welcome. Choose your portal.' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Sleep-study research, made clear.' })).toBeInTheDocument();
   });
 });

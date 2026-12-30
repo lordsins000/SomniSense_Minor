@@ -13,17 +13,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.converter.HttpMessageConversionException;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
 public class FastApiInferenceClient {
+
+    private static final Logger log = LoggerFactory.getLogger(FastApiInferenceClient.class);
 
     public record FastApiQualityAuditRequest(
             UUID session_id,
@@ -195,12 +204,44 @@ public class FastApiInferenceClient {
     public record ReadinessResponse(String status) {
     }
 
+    public record BundleStatusResponse(
+            String bundle_id,
+            String bundle_version,
+            String bundle_sha256,
+            String qualification_status,
+            boolean active_for_research,
+            boolean runtime_inference_enabled,
+            int artifact_count,
+            boolean manifest_verified,
+            String verification_error
+    ) {
+    }
+
+    public record RuntimeHealthResponse(
+            String status,
+            boolean inference_enabled,
+            BundleStatusResponse runtime_bundle
+    ) {
+    }
+
     private final RestClient restClient;
+    private final RestClient healthRestClient;
     private final AppProperties appProperties;
     private final ObjectMapper objectMapper;
 
     public FastApiInferenceClient(RestClient fastApiRestClient, AppProperties appProperties, ObjectMapper objectMapper) {
+        this(fastApiRestClient, fastApiRestClient, appProperties, objectMapper);
+    }
+
+    @Autowired
+    public FastApiInferenceClient(
+            @Qualifier("fastApiRestClient") RestClient fastApiRestClient,
+            @Qualifier("fastApiHealthRestClient") @Nullable RestClient fastApiHealthRestClient,
+            AppProperties appProperties,
+            ObjectMapper objectMapper
+    ) {
         this.restClient = fastApiRestClient;
+        this.healthRestClient = fastApiHealthRestClient != null ? fastApiHealthRestClient : fastApiRestClient;
         this.appProperties = appProperties;
         this.objectMapper = objectMapper;
     }
@@ -227,6 +268,35 @@ public class FastApiInferenceClient {
 
     public FastApiTimelineSliceResponse timelineSlice(FastApiTimelineSliceRequest req) {
         return postInternal("/internal/v1/timeline-slice", req, FastApiTimelineSliceResponse.class, null, null);
+    }
+
+    public RuntimeHealthResponse fetchRuntimeHealth() {
+        if (appProperties.inference() == null || !appProperties.inference().enabled()) {
+            return null;
+        }
+        String rawToken = appProperties.inference().internalServiceToken();
+        if (rawToken == null || rawToken.trim().length() < 16) {
+            return null;
+        }
+        try {
+            return healthRestClient.get()
+                    .uri("/internal/v1/health")
+                    .header("X-Internal-Service-Token", rawToken.trim())
+                    .header(RequestCorrelation.HEADER, RequestCorrelation.currentOrCreate())
+                    .exchange((req, res) -> {
+                        int rawStatus = res.getStatusCode().value();
+                        if (rawStatus == 401 || rawStatus == 403) {
+                            log.warn("Internal AI service rejected /internal/v1/health authentication (status={}).", rawStatus);
+                            return null;
+                        }
+                        if (!res.getStatusCode().is2xxSuccessful()) {
+                            return null;
+                        }
+                        return res.bodyTo(RuntimeHealthResponse.class);
+                    });
+        } catch (RestClientException | HttpMessageConversionException ex) {
+            return null;
+        }
     }
 
     public boolean isInferenceServiceReady() {

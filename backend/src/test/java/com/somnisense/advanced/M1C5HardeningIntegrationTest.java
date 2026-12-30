@@ -245,6 +245,7 @@ class M1C5HardeningIntegrationTest {
         reg.add("somnisense.simulator.connect-timeout-seconds", () -> "2");
         reg.add("somnisense.simulator.request-timeout-seconds", () -> "10");
         reg.add("somnisense.inference.enabled", () -> "true");
+        reg.add("somnisense.inference.runtime-bundles-root", M1C5HardeningIntegrationTest::resolveRuntimeBundlesRoot);
         reg.add("somnisense.inference.base-url", () -> "http://127.0.0.1:" + infPort);
         reg.add("somnisense.inference.internal-service-token", () -> TEST_INF_TOKEN);
         reg.add("somnisense.inference.connect-timeout-seconds", () -> "2");
@@ -435,7 +436,8 @@ class M1C5HardeningIntegrationTest {
             conn.setAutoCommit(false);
             try (var ctxPs = conn.prepareStatement(
                     "SELECT set_config('somnisense.tenant_id', '00000000-0000-4000-8000-000000000001', true), "
-                            + "set_config('somnisense.actor_roles', 'ROLE_system_admin', true)")) {
+                            + "set_config('somnisense.actor_subject', 'researcher_c5_main', true), "
+                            + "set_config('somnisense.actor_roles', 'ROLE_researcher_analyst', true)")) {
                 ctxPs.execute();
             }
             try (Statement st = conn.createStatement()) {
@@ -448,7 +450,7 @@ class M1C5HardeningIntegrationTest {
                 var sp2 = conn.setSavepoint();
                 assertThatThrownBy(() -> st.executeUpdate(
                         "UPDATE prediction_runs SET quality_assessment_id = '" + qc1 + "' WHERE run_id = '" + runId + "'"))
-                        .hasMessageContaining("Cannot modify immutable configuration or quality lineage");
+                        .hasMessageContaining("Cannot modify immutable configuration, asset snapshot, or quality lineage");
                 conn.rollback(sp2);
             }
             conn.rollback();
@@ -458,8 +460,8 @@ class M1C5HardeningIntegrationTest {
                 DbExecutionContext.authenticatedUser(
                         IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
                         null,
-                        "m1c5-seed",
-                        Set.of("ROLE_system_admin"),
+                        "researcher_c5_main",
+                        Set.of("ROLE_researcher_analyst"),
                         null,
                         null
                 ),
@@ -481,14 +483,15 @@ class M1C5HardeningIntegrationTest {
             conn.setAutoCommit(false);
             try (var ctxPs = conn.prepareStatement(
                     "SELECT set_config('somnisense.tenant_id', '00000000-0000-4000-8000-000000000001', true), "
-                            + "set_config('somnisense.actor_roles', 'ROLE_system_admin', true)")) {
+                            + "set_config('somnisense.actor_subject', 'researcher_c5_main', true), "
+                            + "set_config('somnisense.actor_roles', 'ROLE_researcher_analyst', true)")) {
                 ctxPs.execute();
             }
             try (Statement st = conn.createStatement()) {
                 var sp3 = conn.setSavepoint();
                 assertThatThrownBy(() -> st.executeUpdate(
                         "UPDATE prediction_runs SET quality_assessment_id = '" + qc2 + "' WHERE run_id = '" + orphanNullQc.getRunId() + "'"))
-                        .hasMessageContaining("Cannot modify immutable configuration or quality lineage");
+                        .hasMessageContaining("Cannot modify immutable configuration, asset snapshot, or quality lineage");
                 conn.rollback(sp3);
             }
             conn.rollback();

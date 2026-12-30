@@ -1,5 +1,6 @@
 [CmdletBinding()]
 param(
+    [ValidateSet("uat", "smoke", "local")][string]$Mode = "uat",
     [string]$RuntimeRoot = "",
     [switch]$Json
 )
@@ -7,23 +8,29 @@ param(
 $ErrorActionPreference = "Stop"
 Import-Module -Force (Join-Path $PSScriptRoot "RuntimeCommon.psm1")
 
-$effectiveRuntimeRoot = Get-DefaultRuntimeRoot -Override $RuntimeRoot
+$repoRoot = Resolve-RepoRoot
+$effectiveRuntimeRoot = Get-DefaultRuntimeRoot -Override $RuntimeRoot -RepoRoot $repoRoot -Mode $Mode
 $state = Read-RuntimeState -RuntimeRoot $effectiveRuntimeRoot
 if (-not $state) {
     $emptyOut = [pscustomobject]@{
-        active    = $false
-        runId     = $null
-        message   = "No active R7 runtime state found."
+        active      = $false
+        mode        = $Mode
+        runId       = $null
+        message     = "No active $Mode runtime state found."
         runtimeRoot = $effectiveRuntimeRoot
     }
-    if ($Json) { $emptyOut | ConvertTo-Json -Depth 5 } else { Write-Output "STATUS: STOPPED (no active R7 runtime session under $effectiveRuntimeRoot)" }
+    if ($Json) { $emptyOut | ConvertTo-Json -Depth 5 } else { Write-Output "STATUS: STOPPED (no active $Mode runtime session under $effectiveRuntimeRoot)" }
     exit 0
 }
 
 $secrets = $null
+$secretAclOk = $false
 if ($state.secretsFile -and (Test-Path -LiteralPath $state.secretsFile)) {
+    $secretAclOk = Test-ProtectedSecretFileAcl -Path $state.secretsFile
     $secrets = Get-Content -LiteralPath $state.secretsFile -Raw -Encoding UTF8 | ConvertFrom-Json
 }
+
+$simulatorEnabled = ($state.PSObject.Properties.Name -contains "simulatorEnabled") -and [bool]$state.simulatorEnabled
 
 $pgState = "UNKNOWN"
 $pgReady = $false
@@ -55,13 +62,13 @@ foreach ($p in @($state.processes)) {
 
 $infHealth = $null
 $cudaStatus = $null
-if ($secrets -and $secrets.TOK_INF) {
+if ($secrets -and ($secrets.PSObject.Properties.Name -contains "TOK_INF") -and $secrets.TOK_INF) {
     try { $infHealth = Invoke-RestMethod -Uri "http://127.0.0.1:8090/internal/v1/health" -Headers @{ "X-Internal-Service-Token" = $secrets.TOK_INF } -TimeoutSec 3 -ErrorAction Stop } catch {}
     try { $cudaStatus = Invoke-RestMethod -Uri "http://127.0.0.1:8090/internal/v1/cuda-status" -Headers @{ "X-Internal-Service-Token" = $secrets.TOK_INF } -TimeoutSec 3 -ErrorAction Stop } catch {}
 }
 
 $simHealth = $null
-if ($secrets -and $secrets.TOK_SIM) {
+if ($simulatorEnabled -and $secrets -and ($secrets.PSObject.Properties.Name -contains "TOK_SIM") -and $secrets.TOK_SIM) {
     try { $simHealth = Invoke-RestMethod -Uri "http://127.0.0.1:8091/internal/v1/health" -Headers @{ "X-Internal-Service-Token" = $secrets.TOK_SIM } -TimeoutSec 3 -ErrorAction Stop } catch {}
 }
 
@@ -79,38 +86,54 @@ try {
     $feProxyStatus = $feProxy.status
 } catch {}
 
+$stateMode = if ($state.PSObject.Properties.Name -contains "mode") { [string]$state.mode } else { $Mode }
+$dbLife = if ($state.PSObject.Properties.Name -contains "dbLifecycle") { [string]$state.dbLifecycle } else { "UNKNOWN" }
+$migLabel = if ($state.PSObject.Properties.Name -contains "migrationVersion") { [string]$state.migrationVersion } else { "unknown" }
+$authLabel = if ($state.PSObject.Properties.Name -contains "authMode") { [string]$state.authMode } else { "local-dev" }
+
 $summary = [pscustomobject]@{
-    active     = $true
-    runId      = $state.runId
-    worktree   = $state.worktreePath
-    commit     = $state.repoCommit
-    postgres   = [pscustomobject]@{
-        containerName = $state.container.name
-        hostPort      = $state.container.hostPort
+    active           = $true
+    mode             = $stateMode
+    dbLifecycle      = $dbLife
+    runId            = $state.runId
+    worktree         = $state.worktreePath
+    commit           = $state.repoCommit
+    authMode         = $authLabel
+    migrationVersion = $migLabel
+    forceRlsTables   = $state.forceRlsTables
+    totalTables      = $state.totalTables
+    storageRoot      = $state.storageRoot
+    secretAclOk      = $secretAclOk
+    simulatorEnabled = $simulatorEnabled
+    postgres         = [pscustomobject]@{
+        containerName = if ($state.container) { $state.container.name } else { $null }
+        volumeName    = if ($state.container) { $state.container.volumeName } else { $null }
+        hostPort      = if ($state.container) { $state.container.hostPort } else { $null }
         state         = $pgState
         ready         = $pgReady
     }
-    processes  = $procStatuses
-    inference  = [pscustomobject]@{
+    processes        = $procStatuses
+    inference        = [pscustomobject]@{
         status         = if ($infHealth) { $infHealth.status } else { "DOWN" }
         torchDevice    = if ($infHealth) { $infHealth.torch_device } else { $null }
         bundleVerified = if ($infHealth -and $infHealth.runtime_bundle) { $infHealth.runtime_bundle.manifest_verified } else { $false }
         cudaBusy       = if ($cudaStatus -ne $null) { $cudaStatus.busy } else { $null }
     }
-    simulator  = [pscustomobject]@{
-        status      = if ($simHealth) { $simHealth.status } else { "DOWN" }
+    simulator        = [pscustomobject]@{
+        enabled     = $simulatorEnabled
+        status      = if (-not $simulatorEnabled) { "DISABLED" } elseif ($simHealth) { $simHealth.status } else { "DOWN" }
         activeSlots = if ($simHealth) { $simHealth.active_playback_slots } else { $null }
     }
-    backend    = [pscustomobject]@{
+    backend          = [pscustomobject]@{
         health    = if ($beHealth) { $beHealth.status } else { "DOWN" }
         readiness = if ($beReady) { $beReady.status } else { "DOWN" }
     }
-    frontend   = [pscustomobject]@{
+    frontend         = [pscustomobject]@{
         reachable   = $feOk
         proxyHealth = $feProxyStatus
         url         = "http://127.0.0.1:5173/"
     }
-    warnings   = @($state.warnings)
+    warnings         = @($state.warnings)
 }
 
 if ($Json) {
@@ -118,12 +141,18 @@ if ($Json) {
     exit 0
 }
 
-Write-Output "=== SOMNISENSE ADVANCED R7 Runtime Status ==="
-Write-Output ("Run ID        : {0}" -f $summary.runId)
-Write-Output ("Worktree      : {0} ({1})" -f $summary.worktree, $summary.commit.Substring(0, [Math]::Min(12, $summary.commit.Length)))
-Write-Output ("PostgreSQL 19 : {0} (127.0.0.1:{1}) | state={2} | ready={3}" -f $summary.postgres.containerName, $summary.postgres.hostPort, $summary.postgres.state, $summary.postgres.ready)
+Write-Output ("=== SOMNISENSE ADVANCED Runtime Status ({0}) ===" -f $summary.mode.ToUpper())
+Write-Output ("Run ID        : {0} ({1}, {2}, DB={3}, secretAclOk={4})" -f $summary.runId, $summary.migrationVersion, $summary.authMode, $summary.dbLifecycle, $summary.secretAclOk)
+$commitShort = if ($summary.commit) { $summary.commit.Substring(0, [Math]::Min(12, $summary.commit.Length)) } else { "unknown" }
+Write-Output ("Worktree      : {0} ({1})" -f $summary.worktree, $commitShort)
+Write-Output ("PostgreSQL 19 : {0} (127.0.0.1:{1}, vol={2}) | state={3} | ready={4} | FORCE RLS={5}/{6}" -f $summary.postgres.containerName, $summary.postgres.hostPort, $summary.postgres.volumeName, $summary.postgres.state, $summary.postgres.ready, $summary.forceRlsTables, $summary.totalTables)
+Write-Output ("Storage Root  : {0}" -f $summary.storageRoot)
 Write-Output ("Inference     : 127.0.0.1:8090 | status={0} | device={1} | bundleVerified={2} | cudaBusy={3}" -f $summary.inference.status, $summary.inference.torchDevice, $summary.inference.bundleVerified, $summary.inference.cudaBusy)
-Write-Output ("Simulator     : 127.0.0.1:8091 | status={0} | activeSlots={1}" -f $summary.simulator.status, $summary.simulator.activeSlots)
+if ($simulatorEnabled) {
+    Write-Output ("Simulator     : 127.0.0.1:8091 | status={0} | activeSlots={1}" -f $summary.simulator.status, $summary.simulator.activeSlots)
+} else {
+    Write-Output "Simulator     : DISABLED (optional; pass -EnableSimulator to launch 127.0.0.1:8091)"
+}
 Write-Output ("Backend       : 127.0.0.1:8081 | health={0} | readiness={1}" -f $summary.backend.health, $summary.backend.readiness)
 Write-Output ("Frontend      : {0} | reachable={1} | proxyHealth={2}" -f $summary.frontend.url, $summary.frontend.reachable, $summary.frontend.proxyHealth)
 foreach ($p in $procStatuses) {

@@ -119,7 +119,31 @@ export function createLocalDevAuthAdapter(apiClient: ApiClient): AuthAdapter {
   };
 }
 
-function normalizeRolesFromAccount(account: CurrentAccountResponse): readonly SomnisenseRole[] {
+export const DEFAULT_RESEARCH_TENANT_ID = '00000000-0000-4000-8000-000000000001';
+
+export function resolveDefaultActiveTenantId(account: Pick<CurrentAccountResponse, 'accountStatus' | 'tenantMemberships'>): string | null {
+  if (account.accountStatus !== 'ACTIVE') {
+    return null;
+  }
+  const activeTenantIds = new Set<string>();
+  for (const membership of account.tenantMemberships) {
+    if (membership.membershipStatus === 'ACTIVE' && membership.tenantId) {
+      activeTenantIds.add(membership.tenantId);
+    }
+  }
+  if (activeTenantIds.has(DEFAULT_RESEARCH_TENANT_ID)) {
+    return DEFAULT_RESEARCH_TENANT_ID;
+  }
+  if (activeTenantIds.size >= 1) {
+    return activeTenantIds.values().next().value ?? null;
+  }
+  return null;
+}
+
+export function computeRolesForTenant(
+  account: Pick<CurrentAccountResponse, 'accountStatus' | 'platformRoles' | 'tenantMemberships'>,
+  activeTenantId: string | null,
+): readonly SomnisenseRole[] {
   const validRoleSet = new Set<string>(SOMNISENSE_ROLES);
   const roles = new Set<SomnisenseRole>();
   if (account.accountStatus === 'ACTIVE') {
@@ -128,9 +152,16 @@ function normalizeRolesFromAccount(account: CurrentAccountResponse): readonly So
         roles.add(r as SomnisenseRole);
       }
     }
-    for (const membership of account.tenantMemberships) {
-      if (membership.membershipStatus === 'ACTIVE' && validRoleSet.has(membership.tenantRole)) {
-        roles.add(membership.tenantRole as SomnisenseRole);
+    const effectiveTenantId = activeTenantId ?? resolveDefaultActiveTenantId(account);
+    if (effectiveTenantId !== null) {
+      for (const membership of account.tenantMemberships) {
+        if (
+          membership.membershipStatus === 'ACTIVE' &&
+          membership.tenantId === effectiveTenantId &&
+          validRoleSet.has(membership.tenantRole)
+        ) {
+          roles.add(membership.tenantRole as SomnisenseRole);
+        }
       }
     }
   }
@@ -172,11 +203,14 @@ export function createBffOidcAuthAdapter(
         } catch {
           // Non-fatal if already present in XSRF-TOKEN cookie
         }
+        const defaultTenantId = resolveDefaultActiveTenantId(account);
         return {
           subject: account.oidcSubject,
           displayName: account.displayName ?? account.oidcSubject,
           accountStatus: account.accountStatus,
-          roles: normalizeRolesFromAccount(account),
+          roles: computeRolesForTenant(account, defaultTenantId),
+          platformRoles: account.platformRoles,
+          tenantMemberships: account.tenantMemberships,
           issuer: account.oidcIssuer,
           issuedAtIso: account.activatedAt ?? account.createdAt,
           expiresAtIso: new Date(Date.now() + 30 * 60_000).toISOString(),

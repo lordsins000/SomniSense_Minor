@@ -76,6 +76,50 @@ public record DbExecutionContext(
         );
     }
 
+    public static DbExecutionContext portalSummaryReader(UUID tenantId, UUID userId, String actorSubject) {
+        Objects.requireNonNull(tenantId, "ROLE_portal_summary_reader requires a non-null tenantId.");
+        Objects.requireNonNull(userId, "ROLE_portal_summary_reader requires a non-null userId.");
+        return new DbExecutionContext(
+                tenantId.toString(),
+                userId.toString(),
+                actorSubject,
+                "ROLE_portal_summary_reader",
+                null,
+                null
+        );
+    }
+
+    public static DbExecutionContext workerInputReader(UUID tenantId) {
+        Objects.requireNonNull(tenantId, "ROLE_worker_input_reader requires a non-null tenantId.");
+        return new DbExecutionContext(
+                tenantId.toString(),
+                null,
+                "system_worker_input_reader",
+                "ROLE_worker_input_reader",
+                null,
+                null
+        );
+    }
+
+    public DbExecutionContext withAdditionalRole(String roleToken) {
+        String clean = trimToNull(roleToken);
+        if (clean == null) {
+            return this;
+        }
+        String normalizedRole = clean.startsWith("ROLE_") ? clean : "ROLE_" + clean;
+        TreeSet<String> roles = new TreeSet<>();
+        if (actorRoles != null) {
+            for (String existing : actorRoles.split(",")) {
+                String trimmed = trimToNull(existing);
+                if (trimmed != null) {
+                    roles.add(trimmed);
+                }
+            }
+        }
+        roles.add(normalizedRole);
+        return new DbExecutionContext(tenantId, userId, actorSubject, String.join(",", roles), authIssuer, authSubject);
+    }
+
     public static DbExecutionContext authenticatedUser(
             UUID tenantId,
             UUID userId,

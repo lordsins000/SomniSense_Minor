@@ -36,7 +36,7 @@ function filterPatientsBySearch(
 export function PatientRegistryPage() {
   const { activeTenantId, hasAnyRole, hasRole } = useAuth();
   const isSystemAdmin = hasRole('system_admin');
-  const canCreateOrConsent = hasAnyRole(['researcher_analyst', 'system_admin']);
+  const canCreateOrConsent = hasAnyRole(['researcher_analyst', 'clinician_reviewer']);
 
   const [cohortFilter, setCohortFilter] = useState<CohortOrigin | 'ALL'>('ALL');
   const [searchTerm, setSearchTerm] = useState('');

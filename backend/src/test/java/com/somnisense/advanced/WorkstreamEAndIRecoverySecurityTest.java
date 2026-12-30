@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.somnisense.advanced.config.AppProperties;
 import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.domain.PatientConsentEventEntity;
 import com.somnisense.advanced.domain.PatientEntity;
@@ -108,7 +109,8 @@ class WorkstreamEAndIRecoverySecurityTest {
 
         PatientPortalSummaryService service = new PatientPortalSummaryService(
                 consentService, consentRepo, patientRepo, sessionRepo, runRepo,
-                userRepo, tenantRepo, membershipRepo, audit, txManager);
+                userRepo, tenantRepo, membershipRepo, audit, txManager,
+                new AppProperties(null, null, null, null, new AppProperties.PortalProperties(true)));
         var patAuth = new UsernamePasswordAuthenticationToken("pat-adv", "n/a", List.of(new SimpleGrantedAuthority("ROLE_patient")));
 
         // 1. Active outer transaction must fail closed before opening nested context switch
@@ -168,11 +170,12 @@ class WorkstreamEAndIRecoverySecurityTest {
             var sessSummary = service.getOwnSessionSummary(sessionId, patAuth);
             assertThat(sessSummary.sessionId()).isEqualTo(sessionId);
             assertThat(sessSummary.nonClinicalNotice()).isEqualTo(PatientPortalSummaryService.PROTOTYPE_NOTICE);
-            // Caller context restored without lingering ROLE_system_admin
+            // Caller context restored without lingering ROLE_system_admin or ROLE_portal_summary_reader
             DbExecutionContext restored = DbContextHolder.get();
             assertThat(restored).isNotNull();
             assertThat(restored.actorRoles()).isEqualTo("ROLE_patient");
             assertThat(restored.actorRoles()).doesNotContain("ROLE_system_admin");
+            assertThat(restored.actorRoles()).doesNotContain("ROLE_portal_summary_reader");
 
             // 3. Even when readTx throws inside the elevated projection block, ROLE_patient is restored cleanly
             when(sessionRepo.findSanitizedSummaryByPatientIdAndSessionId(patientId, sessionId))
@@ -184,6 +187,7 @@ class WorkstreamEAndIRecoverySecurityTest {
             assertThat(afterException).isNotNull();
             assertThat(afterException.actorRoles()).isEqualTo("ROLE_patient");
             assertThat(afterException.actorRoles()).doesNotContain("ROLE_system_admin");
+            assertThat(afterException.actorRoles()).doesNotContain("ROLE_portal_summary_reader");
         });
         assertThat(DbContextHolder.get()).isNull();
     }

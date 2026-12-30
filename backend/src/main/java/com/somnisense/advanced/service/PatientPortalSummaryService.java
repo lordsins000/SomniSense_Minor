@@ -1,5 +1,6 @@
 package com.somnisense.advanced.service;
 
+import com.somnisense.advanced.config.AppProperties;
 import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.domain.PatientConsentEventEntity;
 import com.somnisense.advanced.domain.PatientEntity;
@@ -25,6 +26,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -55,6 +57,7 @@ public class PatientPortalSummaryService {
     private final TenantRepository tenantRepository;
     private final TenantMembershipRepository tenantMembershipRepository;
     private final AuditService auditService;
+    private final boolean legacyAiSummaryEnabled;
     private final TransactionTemplate readTx;
     private final TransactionTemplate projectionReadTx;
 
@@ -70,6 +73,27 @@ public class PatientPortalSummaryService {
             AuditService auditService,
             PlatformTransactionManager txManager
     ) {
+        this(
+                patientConsentService, consentEventRepository, patientRepository,
+                recordingSessionRepository, predictionRunRepository, userRepository,
+                tenantRepository, tenantMembershipRepository, auditService, txManager, null
+        );
+    }
+
+    @Autowired
+    public PatientPortalSummaryService(
+            PatientConsentService patientConsentService,
+            PatientConsentEventRepository consentEventRepository,
+            PatientRepository patientRepository,
+            RecordingSessionRepository recordingSessionRepository,
+            PredictionRunRepository predictionRunRepository,
+            UserRepository userRepository,
+            TenantRepository tenantRepository,
+            TenantMembershipRepository tenantMembershipRepository,
+            AuditService auditService,
+            PlatformTransactionManager txManager,
+            AppProperties appProperties
+    ) {
         this.patientConsentService = patientConsentService;
         this.consentEventRepository = consentEventRepository;
         this.patientRepository = patientRepository;
@@ -79,6 +103,8 @@ public class PatientPortalSummaryService {
         this.tenantRepository = tenantRepository;
         this.tenantMembershipRepository = tenantMembershipRepository;
         this.auditService = auditService;
+        this.legacyAiSummaryEnabled = appProperties != null
+                && appProperties.effectivePortal().legacyAiSummaryEnabled();
         this.readTx = new TransactionTemplate(txManager);
         this.readTx.setReadOnly(true);
         // Projection authorization and summary queries share one REPEATABLE READ snapshot:
@@ -124,6 +150,7 @@ public class PatientPortalSummaryService {
     }
 
     public ApiDtos.PatientPortalSummaryResponse getOwnPortalSummary(Authentication auth) {
+        assertLegacySummaryEnabled(auth, "system:patient_summary");
         assertNoOuterTransactionActive();
         VerifiedPortalAccess access = verifyLinkAndActiveConsentUnderPatientRole(auth, "system:patient_summary");
         DbExecutionContext projectionCtx = buildTenantBoundProjectionContext(access);
@@ -202,6 +229,7 @@ public class PatientPortalSummaryService {
     }
 
     public ApiDtos.PatientSessionSummaryResponse getOwnSessionSummary(UUID sessionId, Authentication auth) {
+        assertLegacySummaryEnabled(auth, "session:" + sessionId);
         assertNoOuterTransactionActive();
         VerifiedPortalAccess access = verifyLinkAndActiveConsentUnderPatientRole(auth, "session:" + sessionId);
         DbExecutionContext projectionCtx = buildTenantBoundProjectionContext(access);
@@ -391,6 +419,17 @@ public class PatientPortalSummaryService {
         return SnapshotAuthorizationResult.authorized(granted.getPolicyVersion(), granted.getOccurredAt());
     }
 
+    private void assertLegacySummaryEnabled(Authentication auth, String targetResource) {
+        if (!legacyAiSummaryEnabled) {
+            auditService.recordIndependent(auth, "PATIENT_SUMMARY_READ", targetResource, DomainEnums.AuditOutcome.DENY);
+            throw new ApiExceptions.ApiProblemException(
+                    HttpStatus.FORBIDDEN,
+                    "LEGACY_PATIENT_SUMMARY_DISABLED",
+                    "Legacy unapproved AI patient summaries are disabled. View clinician-approved and released reports instead."
+            );
+        }
+    }
+
     private static void assertNoOuterTransactionActive() {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException(
@@ -399,18 +438,14 @@ public class PatientPortalSummaryService {
     }
 
     /**
-     * Scopes the read-only summary projection strictly to the verified active tenantId & userId,
-     * preserving V12 tenant FORCE RLS isolation while permitting narrow scalar projection reads
-     * across patients/recording_sessions/prediction_runs (which exclude ROLE_patient directly).
+     * Scopes the read-only summary projection strictly to the verified active tenantId & userId
+     * using the narrow ROLE_portal_summary_reader internal role (never ROLE_system_admin).
      */
     private static DbExecutionContext buildTenantBoundProjectionContext(VerifiedPortalAccess access) {
-        return DbExecutionContext.authenticatedUser(
+        return DbExecutionContext.portalSummaryReader(
                 access.tenantId(),
                 access.userId(),
-                access.actorSubject(),
-                Set.of("ROLE_system_admin"),
-                null,
-                null
+                access.actorSubject()
         );
     }
 

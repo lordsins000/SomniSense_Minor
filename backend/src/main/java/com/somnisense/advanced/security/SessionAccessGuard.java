@@ -33,9 +33,6 @@ public class SessionAccessGuard {
             return false;
         }
         String subject = authentication.getName();
-        if (hasRole(authentication, "system_admin")) {
-            return true;
-        }
         if (hasRole(authentication, "researcher_analyst")
                 && sessionRepository.existsBySessionIdAndOwnerSubject(sessionId, subject)) {
             return true;
@@ -57,9 +54,6 @@ public class SessionAccessGuard {
     public boolean canManageAssignments(UUID sessionId, Authentication authentication) {
         if (sessionId == null || authentication == null || !authentication.isAuthenticated()) {
             return false;
-        }
-        if (hasRole(authentication, "system_admin")) {
-            return true;
         }
         return hasRole(authentication, "researcher_analyst")
                 && sessionRepository.existsBySessionIdAndOwnerSubject(sessionId, authentication.getName());

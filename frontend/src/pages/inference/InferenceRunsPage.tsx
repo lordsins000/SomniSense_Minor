@@ -16,6 +16,7 @@ import {
   useSessionDetailQuery,
   useSessionSelection,
 } from '@/hooks';
+import { useStudyAssetVersionsQuery } from '@/hooks/useStudyAssets';
 import { ApiClientError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { evaluateInferenceEligibility } from '@/lib/inference';
@@ -89,6 +90,7 @@ function InferenceSessionWorkspace({
   const [applyQualitySafetyRules, setApplyQualitySafetyRules] = useState(true);
 
   const detailQuery = useSessionDetailQuery(sessionId, true);
+  const assetsQuery = useStudyAssetVersionsQuery(sessionId, true);
   const qualityQuery = useQualityAssessmentsQuery(sessionId, true);
   const runsQuery = useRunsQuery(sessionId, { enabled: true, pollWhenActive: true });
   const enqueueMutation = useEnqueueRunMutation();
@@ -104,8 +106,9 @@ function InferenceSessionWorkspace({
         qualityAssessments,
         models,
         runs,
+        assetsQuery.data,
       ),
-    [authSession, detailQuery.data, models, qualityAssessments, runs],
+    [authSession, detailQuery.data, models, qualityAssessments, runs, assetsQuery.data],
   );
 
   const effectiveModelTag =
@@ -164,10 +167,10 @@ function InferenceSessionWorkspace({
 
   return (
     <>
-      {(detailQuery.isLoading || qualityQuery.isLoading || modelsLoading) && (
+      {(detailQuery.isLoading || assetsQuery.isLoading || qualityQuery.isLoading || modelsLoading) && (
         <LoadingState
           label="Inspecting session eligibility, model registry, and sensor integrity"
-          description="Verifying recording finalization, quality history, and registered models via Spring Boot."
+          description="Verifying recording finalization, authoritative file versions, quality history, and registered models."
         />
       )}
 
@@ -177,6 +180,15 @@ function InferenceSessionWorkspace({
           description={detailQuery.error.message}
           code={detailQuery.error.code}
           onRetry={() => void detailQuery.refetch()}
+        />
+      )}
+
+      {assetsQuery.isError && (
+        <ErrorState
+          title="Could Not Load Recording File Versions"
+          description={assetsQuery.error instanceof Error ? assetsQuery.error.message : 'Unable to verify authoritative study_asset_versions.'}
+          code="ASSET_VERSIONS_LOAD_ERROR"
+          onRetry={() => void assetsQuery.refetch()}
         />
       )}
 
@@ -201,7 +213,7 @@ function InferenceSessionWorkspace({
         />
       )}
 
-      {detailQuery.isSuccess && qualityQuery.isSuccess && modelsSuccess && (
+      {detailQuery.isSuccess && assetsQuery.isSuccess && qualityQuery.isSuccess && modelsSuccess && (
         <InferenceLaunchPanel
           session={detailQuery.data}
           eligibility={eligibility}

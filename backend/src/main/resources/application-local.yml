@@ -35,6 +35,8 @@ somnisense:
     runtime-bundles-root: ${SOMNISENSE_RUNTIME_BUNDLES_ROOT:./data/runtime_bundles}
   simulator:
     enabled: ${SOMNISENSE_SIMULATOR_ENABLED:false}
+  portal:
+    legacy-ai-summary-enabled: ${SOMNISENSE_LEGACY_AI_SUMMARY_ENABLED:false}
 
 springdoc:
   api-docs:

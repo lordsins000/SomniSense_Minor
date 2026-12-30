@@ -36,6 +36,9 @@ public interface RecordingSessionRepository extends JpaRepository<RecordingSessi
 
     boolean existsBySessionIdAndOwnerSubject(UUID sessionId, String ownerSubject);
 
+    Optional<RecordingSessionEntity> findByTenantIdAndOwnerSubjectAndIdempotencyKey(
+            UUID tenantId, String ownerSubject, String idempotencyKey);
+
     @EntityGraph(attributePaths = "patient")
     List<RecordingSessionEntity> findAllByOwnerSubjectOrderByIngestedAtDesc(String ownerSubject);
 

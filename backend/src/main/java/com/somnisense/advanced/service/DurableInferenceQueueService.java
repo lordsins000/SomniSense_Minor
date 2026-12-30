@@ -4,12 +4,14 @@ import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.domain.ModelVersionEntity;
 import com.somnisense.advanced.domain.PatientEntity;
 import com.somnisense.advanced.domain.PredictedEventIntervalEntity;
+import com.somnisense.advanced.domain.PredictionRunAssetInputEntity;
 import com.somnisense.advanced.domain.PredictionRunEntity;
 import com.somnisense.advanced.domain.RecordingSessionEntity;
 import com.somnisense.advanced.domain.StreamAssetEntity;
 import com.somnisense.advanced.web.ApiExceptions;
 import com.somnisense.advanced.repository.ModelVersionRepository;
 import com.somnisense.advanced.repository.PredictedEventIntervalRepository;
+import com.somnisense.advanced.repository.PredictionRunAssetInputRepository;
 import com.somnisense.advanced.repository.PredictionRunRepository;
 import com.somnisense.advanced.repository.RecordingSessionRepository;
 import com.somnisense.advanced.repository.StreamAssetRepository;
@@ -147,6 +149,7 @@ public class DurableInferenceQueueService {
     private final TransactionTemplate writeTx;
     private final TransactionTemplate readTx;
     private volatile OperationalMetrics operationalMetrics;
+    private volatile PredictionRunAssetInputRepository runAssetInputRepository;
 
     @Autowired
     public DurableInferenceQueueService(
@@ -178,6 +181,11 @@ public class DurableInferenceQueueService {
     @Autowired(required = false)
     public void setOperationalMetrics(OperationalMetrics operationalMetrics) {
         this.operationalMetrics = operationalMetrics;
+    }
+
+    @Autowired(required = false)
+    public void setRunAssetInputRepository(PredictionRunAssetInputRepository runAssetInputRepository) {
+        this.runAssetInputRepository = runAssetInputRepository;
     }
 
     public void setRetryPolicy(InferenceRetryPolicy retryPolicy) {
@@ -373,7 +381,8 @@ public class DurableInferenceQueueService {
                     bindWorkerFencingGucs(lease.workerLeaseToken(), lease.fencingGeneration());
                     int updated = entityManager.createNativeQuery(
                                     "UPDATE public.prediction_runs "
-                                            + "SET job_status = :targetStage "
+                                            + "SET job_status = :targetStage, "
+                                            + "    started_at = CASE WHEN :targetStage = 'INFERRING' AND started_at IS NULL THEN pg_catalog.clock_timestamp() ELSE started_at END "
                                             + "WHERE run_id = :runId "
                                             + "  AND worker_lease_token = :leaseToken "
                                             + "  AND fencing_generation = :fencingGen "
@@ -391,14 +400,7 @@ public class DurableInferenceQueueService {
     }
 
     public ClaimedRunInputs loadClaimedRunInputs(ClaimedRunLease lease) {
-        DbExecutionContext readContext = DbExecutionContext.authenticatedUser(
-                lease.tenantId(),
-                null,
-                "system_worker_input_reader",
-                Set.of("ROLE_system_admin"),
-                null,
-                null
-        );
+        DbExecutionContext readContext = DbExecutionContext.workerInputReader(lease.tenantId());
         return DbContextHolder.runWithContext(readContext, () ->
                 readTx.execute(status -> {
                     PredictionRunEntity run = runRepository.findById(lease.runId())
@@ -419,15 +421,50 @@ public class DurableInferenceQueueService {
                             session.getSyncInterceptS()
                     );
 
-                    List<StreamAssetEntity> assets = streamAssetRepository.findAllBySession_SessionIdOrderByCreatedAtAsc(lease.sessionId());
-                    StreamAssetEntity audio = assets.stream()
-                            .filter(a -> a.getStreamKind() == DomainEnums.StreamKind.RAW_AUDIO_WAV)
-                            .findFirst()
-                            .orElse(null);
-                    StreamAssetEntity spo2 = assets.stream()
-                            .filter(a -> a.getStreamKind() == DomainEnums.StreamKind.SPO2_1HZ_CSV)
-                            .findFirst()
-                            .orElse(null);
+                    // P3 Asset-to-Inference Bridge: ALWAYS prefer the run's pinned immutable snapshot
+                    // in prediction_run_asset_inputs so later remaps or replacements never alter an enqueued run.
+                    String audioKey = null, audioSha256 = null, spo2Key = null, spo2Sha256 = null;
+                    List<PredictionRunAssetInputEntity> pinned = runAssetInputRepository != null
+                            ? runAssetInputRepository.findAllByRunIdOrderByStreamKindAsc(lease.runId())
+                            : List.of();
+                    if (pinned != null && !pinned.isEmpty()) {
+                        for (PredictionRunAssetInputEntity p : pinned) {
+                            if (!lease.tenantId().equals(p.getTenantId()) || !lease.sessionId().equals(p.getSessionId())) {
+                                throw new ApiExceptions.ConflictException(
+                                        "CROSS_TENANT_ASSET_REFERENCE",
+                                        "Pinned run asset input does not match leased tenant/session."
+                                );
+                            }
+                            if (p.getStreamKind() == DomainEnums.StreamKind.RAW_AUDIO_WAV) {
+                                audioKey = p.getStorageUri();
+                                audioSha256 = p.getSha256Hex();
+                            } else if (p.getStreamKind() == DomainEnums.StreamKind.SPO2_1HZ_CSV) {
+                                spo2Key = p.getStorageUri();
+                                spo2Sha256 = p.getSha256Hex();
+                            }
+                        }
+                    } else if (run.getAssetSource() == DomainEnums.AssetSource.STUDY_ASSET_VERSIONS) {
+                        // Fail closed: never silently fall back to legacy stream_assets for a versioned run.
+                        throw new ApiExceptions.ConflictException(
+                                "PINNED_ASSET_SNAPSHOT_MISSING",
+                                "Pinned asset input snapshot rows are missing for versioned prediction run."
+                        );
+                    } else {
+                        // Strict fallback only for pre-V20 historical queued runs without pinned input rows
+                        List<StreamAssetEntity> assets = streamAssetRepository.findAllBySession_SessionIdOrderByCreatedAtAsc(lease.sessionId());
+                        StreamAssetEntity audio = assets.stream()
+                                .filter(a -> a.getStreamKind() == DomainEnums.StreamKind.RAW_AUDIO_WAV)
+                                .findFirst()
+                                .orElse(null);
+                        StreamAssetEntity spo2 = assets.stream()
+                                .filter(a -> a.getStreamKind() == DomainEnums.StreamKind.SPO2_1HZ_CSV)
+                                .findFirst()
+                                .orElse(null);
+                        audioKey = audio != null ? audio.getStorageKey() : null;
+                        audioSha256 = audio != null ? audio.getSha256Hex() : null;
+                        spo2Key = spo2 != null ? spo2.getStorageKey() : null;
+                        spo2Sha256 = spo2 != null ? spo2.getSha256Hex() : null;
+                    }
 
                     return new ClaimedRunInputs(
                             patient.getPatientPseudonym(),
@@ -435,10 +472,10 @@ public class DurableInferenceQueueService {
                             model.getModelTag(),
                             model.getBundleSha256(),
                             model.getCalibratorSha256(),
-                            audio != null ? audio.getStorageKey() : null,
-                            audio != null ? audio.getSha256Hex() : null,
-                            spo2 != null ? spo2.getStorageKey() : null,
-                            spo2 != null ? spo2.getSha256Hex() : null,
+                            audioKey,
+                            audioSha256,
+                            spo2Key,
+                            spo2Sha256,
                             null,
                             null,
                             run.getSyncContractUsed(),

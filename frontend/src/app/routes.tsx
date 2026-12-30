@@ -6,6 +6,8 @@ import { Button, ErrorState } from '@/components/ui';
 import { NAV_ITEMS } from '@/config/navigation';
 import {
   LazyAdminGovernancePage,
+  LazyClinicalReviewQueuePage,
+  LazyClinicalStudyReviewPage,
   LazyEventAnalysisPage,
   LazyGatewayAccessPage,
   LazyInferenceRunsPage,
@@ -29,7 +31,6 @@ import { AppProviders, type AppProvidersProps } from './AppProviders';
 const RECORDINGS_ALLOWED_ROLES: readonly SomnisenseRole[] = [
   'researcher_analyst',
   'clinician_reviewer',
-  'system_admin',
 ];
 
 const RESEARCH_ALLOWED_ROLES: readonly SomnisenseRole[] = [
@@ -138,6 +139,26 @@ export function createAppRoutes(
               </RequireRole>
             </ProtectedRoute>
           ),
+        },
+        {
+          path: 'clinical-review',
+          element: (
+            <ProtectedRoute>
+              <RequireRole allowedRoles={RECORDINGS_ALLOWED_ROLES}>
+                <Outlet />
+              </RequireRole>
+            </ProtectedRoute>
+          ),
+          children: [
+            {
+              index: true,
+              element: <LazyClinicalReviewQueuePage />,
+            },
+            {
+              path: ':sessionId',
+              element: <LazyClinicalStudyReviewPage />,
+            },
+          ],
         },
         {
           path: 'event-analysis',

@@ -382,12 +382,27 @@ class M3AIdentityTenantLifecycleIntegrationTest {
         UUID synSessionId = UUID.fromString(synJson.get("sessionId").asText());
         UUID synPatientId = UUID.fromString(synJson.get("patientId").asText());
 
-        // Verify additive mapping tables populated cleanly
+        // Verify additive mapping tables populated cleanly:
+        // V16 intentionally removes ROLE_system_admin SELECT on tenant_patient_links (least privilege);
+        // researcher_analyst reads tenant_patient_links while system_admin reads session_tenant_map/session_owner_user_map.
         assertThat(inAdminRlsContext(() -> sessionTenantMapRepository.findById(synSessionId))).isPresent();
         assertThat(inAdminRlsContext(() -> sessionOwnerUserMapRepository.findById(synSessionId))).isPresent();
-        assertThat(inAdminRlsContext(() -> tenantPatientLinkRepository.findByPatient_PatientId(synPatientId))).isPresent();
+        assertThat(inAdminRlsContext(() -> tenantPatientLinkRepository.findByPatient_PatientId(synPatientId))).isEmpty();
+        var resPatientLink = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "m3a_sess_res_a",
+                        java.util.Set.of("ROLE_researcher_analyst"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(st -> tenantPatientLinkRepository.findByPatient_PatientId(synPatientId))
+        );
+        assertThat(resPatientLink).isPresent();
 
-        // Cross-tenant pseudonym collision returns 409 PATIENT_PSEUDONYM_UNAVAILABLE (not 500)
+        // V15 tenant-scoped pseudonym uniqueness: same pseudonym in Tenant B succeeds (201), duplicate in default tenant returns 409
         mockMvc.perform(post("/api/v1/sessions")
                         .header("Authorization", "Bearer " + resBJwt)
                         .header("X-Tenant-ID", tenantBId)
@@ -396,6 +411,11 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                                 {"patientPseudonym":"ADV_SIM_9901","cohortOrigin":"SYNTHETIC_SIM",
                                 "syncContract":"CONTRACT_A_RETROSPECTIVE","syncSlope":1.0,"syncInterceptS":0.0,"durationSeconds":60}
                                 """))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/v1/patients")
+                        .header("Authorization", "Bearer " + resAJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"patientPseudonym\":\"ADV_SIM_9901\",\"cohortOrigin\":\"SYNTHETIC_SIM\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_PSEUDONYM_UNAVAILABLE"));
 
@@ -442,7 +462,8 @@ class M3AIdentityTenantLifecycleIntegrationTest {
 
         // Synthetic simulator patient ADV_SIM_* cannot be bound to portal patient user
         mockMvc.perform(put("/api/v1/admin/patients/" + synPatientId + "/user-links/" + portalUser.getUserId())
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN"));
 
@@ -458,7 +479,8 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                 .andReturn();
         String realPatientId = objectMapper.readTree(realRes.getResponse().getContentAsString()).get("patientId").asText();
         mockMvc.perform(put("/api/v1/admin/patients/" + realPatientId + "/user-links/" + portalUser.getUserId())
-                        .header("Authorization", "Bearer " + adminJwt))
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.linkStatus").value("ACTIVE"));
 
@@ -553,7 +575,8 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.reviewerSubject").value("m3a_rem_cli_trim"));
 
         mockMvc.perform(put("/api/v1/admin/patients/" + pId + "/user-links/" + resUser.getUserId())
-                        .header("Authorization", "Bearer " + rootAdminJwt))
+                        .header("Authorization", "Bearer " + rootAdminJwt)
+                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_ROLE_MEMBERSHIP_REQUIRED"));
 

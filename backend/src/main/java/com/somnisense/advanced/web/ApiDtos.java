@@ -372,6 +372,16 @@ public final class ApiDtos {
     ) {
     }
 
+    public record TenantStatusUpdateRequest(
+            @jakarta.validation.constraints.NotNull DomainEnums.TenantStatus tenantStatus
+    ) {
+    }
+
+    public record MembershipStatusUpdateRequest(
+            @jakarta.validation.constraints.NotNull DomainEnums.MembershipStatus membershipStatus
+    ) {
+    }
+
     public record GrantTenantMembershipRequest(
             @jakarta.validation.constraints.NotNull UUID userId,
             @jakarta.validation.constraints.NotNull DomainEnums.TenantRole tenantRole
@@ -408,7 +418,20 @@ public final class ApiDtos {
             @NotBlank
             @Pattern(regexp = "^ADV_[A-Z]+_[0-9]{4,}$", message = "patientPseudonym must match ^ADV_[A-Z]+_[0-9]{4,}$")
             String patientPseudonym,
-            @NotNull DomainEnums.CohortOrigin cohortOrigin
+            @NotNull DomainEnums.CohortOrigin cohortOrigin,
+            @Size(max = 160) String displayLabel,
+            @Size(max = 64) String externalMrn,
+            @Size(max = 1000) String notesSummary
+    ) {
+        public CreatePatientRequest(String patientPseudonym, DomainEnums.CohortOrigin cohortOrigin) {
+            this(patientPseudonym, cohortOrigin, null, null, null);
+        }
+    }
+
+    public record UpdatePatientRequest(
+            @Size(max = 160) String displayLabel,
+            @Size(max = 64) String externalMrn,
+            @Size(max = 1000) String notesSummary
     ) {
     }
 
@@ -419,7 +442,12 @@ public final class ApiDtos {
             DomainEnums.CohortOrigin cohortOrigin,
             String provenance,
             boolean portalEligible,
+            String displayLabel,
+            String externalMrn,
+            String notesSummary,
             Instant createdAt,
+            Instant updatedAt,
+            String updatedBySubject,
             String researchDisclaimer
     ) {
     }

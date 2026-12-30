@@ -2,6 +2,13 @@ package com.somnisense.advanced.web;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -15,6 +22,11 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+    private static final int MAX_TOP_FRAMES = 8;
+    private static final int MAX_CAUSE_DEPTH = 4;
+    private static final int MAX_CAUSE_FRAMES = 4;
 
     @ExceptionHandler(ApiExceptions.ApiProblemException.class)
     public ProblemDetail handleApiProblem(ApiExceptions.ApiProblemException ex, HttpServletRequest req) {
@@ -63,6 +75,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ProblemDetail handleUnexpected(Exception ex, HttpServletRequest req) {
+        logSanitizedUnexpected(ex);
         ProblemDetail pd = ProblemDetail.forStatusAndDetail(
                 HttpStatus.INTERNAL_SERVER_ERROR,
                 "An unexpected internal error occurred."
@@ -71,6 +84,69 @@ public class GlobalExceptionHandler {
         pd.setProperty("errorCode", "INTERNAL_ERROR");
         pd.setInstance(safeInstanceUri(req));
         return pd;
+    }
+
+    private static void logSanitizedUnexpected(Exception ex) {
+        // Strictly omit exception messages, request bodies, headers, host paths, and identifiers.
+        String prevMdc = MDC.get(RequestCorrelation.MDC_KEY);
+        String correlationId = RequestCorrelation.currentOrCreate();
+        boolean replaceMdc = prevMdc != null && !prevMdc.equals(correlationId);
+        List<String> topFrames = formatBoundedFrames(ex.getStackTrace(), MAX_TOP_FRAMES);
+        List<String> causes = formatBoundedCauses(ex.getCause());
+
+        var builder = log.atError()
+                .addKeyValue("service", "backend")
+                .addKeyValue("event", "UNEXPECTED_HTTP_500");
+        if (prevMdc == null) {
+            builder = builder.addKeyValue(RequestCorrelation.MDC_KEY, correlationId);
+        }
+        builder = builder.addKeyValue("outcome", "error")
+                .addKeyValue("error_code", "INTERNAL_ERROR")
+                .addKeyValue("exception_class", ex.getClass().getName())
+                .addKeyValue("exception_frames", topFrames)
+                .addKeyValue("cause_chain", causes);
+
+        if (replaceMdc) {
+            MDC.put(RequestCorrelation.MDC_KEY, correlationId);
+            try {
+                builder.log("unexpected_internal_error");
+            } finally {
+                MDC.put(RequestCorrelation.MDC_KEY, prevMdc);
+            }
+        } else {
+            builder.log("unexpected_internal_error");
+        }
+    }
+
+    private static List<String> formatBoundedFrames(StackTraceElement[] trace, int limit) {
+        if (trace == null || trace.length == 0 || limit <= 0) {
+            return List.of();
+        }
+        int n = Math.min(trace.length, limit);
+        List<String> out = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            StackTraceElement el = trace[i];
+            // Emit class#method:line only; intentionally omit file names and source paths.
+            out.add(el.getClassName() + "#" + el.getMethodName() + ":" + el.getLineNumber());
+        }
+        return out;
+    }
+
+    private static List<String> formatBoundedCauses(Throwable rootCause) {
+        if (rootCause == null) {
+            return List.of();
+        }
+        List<String> chain = new ArrayList<>();
+        Set<Throwable> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable cur = rootCause;
+        int depth = 0;
+        while (cur != null && depth < MAX_CAUSE_DEPTH && seen.add(cur)) {
+            List<String> frames = formatBoundedFrames(cur.getStackTrace(), MAX_CAUSE_FRAMES);
+            chain.add(cur.getClass().getName() + "@" + String.join(",", frames));
+            cur = cur.getCause();
+            depth++;
+        }
+        return chain;
     }
 
     private static URI safeInstanceUri(HttpServletRequest req) {

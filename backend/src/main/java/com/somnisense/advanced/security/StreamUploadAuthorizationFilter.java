@@ -24,6 +24,8 @@ public final class StreamUploadAuthorizationFilter extends OncePerRequestFilter 
 
     private static final PathPattern STREAM_UPLOAD_PATTERN =
             PathPatternParser.defaultInstance.parse("/api/v1/sessions/{sessionId}/streams/{streamKind}");
+    private static final PathPattern MULTI_ASSET_UPLOAD_PATTERN =
+            PathPatternParser.defaultInstance.parse("/api/v1/sessions/{sessionId}/assets/upload");
 
     private final SessionAccessGuard sessionAccessGuard;
 
@@ -37,25 +39,29 @@ public final class StreamUploadAuthorizationFilter extends OncePerRequestFilter 
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
+        PathPattern.PathMatchInfo match = null;
+        String path = request.getRequestURI();
+        String contextPath = request.getContextPath();
+        if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
+            path = path.substring(contextPath.length());
+        }
+        PathContainer container = PathContainer.parsePath(path);
         if (HttpMethod.PUT.matches(request.getMethod())) {
-            String path = request.getRequestURI();
-            String contextPath = request.getContextPath();
-            if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
-                path = path.substring(contextPath.length());
+            match = STREAM_UPLOAD_PATTERN.matchAndExtract(container);
+        } else if (HttpMethod.POST.matches(request.getMethod())) {
+            match = MULTI_ASSET_UPLOAD_PATTERN.matchAndExtract(container);
+        }
+        if (match != null) {
+            String rawSessionId = match.getUriVariables().get("sessionId");
+            UUID sessionId;
+            try {
+                sessionId = UUID.fromString(rawSessionId);
+            } catch (IllegalArgumentException ex) {
+                throw new AccessDeniedException("Access denied");
             }
-            PathPattern.PathMatchInfo match = STREAM_UPLOAD_PATTERN.matchAndExtract(PathContainer.parsePath(path));
-            if (match != null) {
-                String rawSessionId = match.getUriVariables().get("sessionId");
-                UUID sessionId;
-                try {
-                    sessionId = UUID.fromString(rawSessionId);
-                } catch (IllegalArgumentException ex) {
-                    throw new AccessDeniedException("Access denied");
-                }
-                Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-                if (!sessionAccessGuard.canModifySession(sessionId, auth)) {
-                    throw new AccessDeniedException("Access denied");
-                }
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            if (!sessionAccessGuard.canModifySession(sessionId, auth)) {
+                throw new AccessDeniedException("Access denied");
             }
         }
         filterChain.doFilter(request, response);

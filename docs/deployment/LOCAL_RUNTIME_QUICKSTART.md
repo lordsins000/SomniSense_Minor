@@ -1,124 +1,83 @@
 # SOMNISENSE ADVANCED — Local Runtime Quickstart (Windows 11)
 
-> **Non-Clinical Research Prototype:** SOMNISENSE ADVANCED is a research workstation for retrospective SpO2 and nocturnal acoustic signal quality assessment (`SQE v1.0.1`), causal multimodal fusion (`P6B_Hardened6B_DualPath_PlattCal_v1`), and abstention-aware event analysis. It is **not** intended for clinical diagnosis, screening, or treatment.
+> **Non-Clinical Research Prototype:** SOMNISENSE ADVANCED is a research workstation for retrospective SpO2 and nocturnal acoustic signal quality assessment (`SQE v1.0.1`), causal multimodal fusion (`P6B_Hardened6B_DualPath_PlattCal_v1`), clinician review/reporting, and abstention-aware event analysis. It is **not** clinically validated and **not** intended for clinical diagnosis, screening, or treatment.
 
 ---
 
-## 1. Prerequisites
+## 1. Recommended Startup Procedure (Persistent Local UAT)
 
-| Requirement | Verified Version / Requirement |
-|---|---|
-| Operating System | Windows 11 with Windows PowerShell 5.1+ |
-| Java & Maven | Temurin OpenJDK 25 + `backend\mvnw.cmd` (Maven `3.9.16` wrapper; also supports cached Maven `3.9.x`/`3.10.x` in `%USERPROFILE%\.m2`) |
-| Python + uv | `uv` with CPython `3.12.x` (`inference_service` uses PyTorch `2.11.0+cu128`) |
-| Node.js | Node `>= 22.12` (verified `v26.13.1`) and npm `>= 11.0` |
-| Docker Desktop | Running Docker daemon with `postgres:19.0-alpine3.23` |
-| GPU (Optional) | NVIDIA RTX 5050 Laptop GPU (`8,151 MiB` VRAM, CUDA 12.8); falls back to CPU if CUDA unavailable |
-| Storage | Source on `C:`; frozen bundles (`I:\SOMNISENSE_ADVANCED_DATA\runtime_bundles\P6B_Hardened6B_DualPath_PlattCal_v1`) and runtime logs/storage (`I:\SOMNISENSE_ADVANCED_DATA\runtime_r7`) on `I:` |
-| RAM Headroom | `>= 3.5 GiB` free physical RAM recommended before launch (`start-local.ps1` warns if lower without closing your apps) |
-
-**Protected Resources Never Touched by R7 Controls:**
-- Canonical PostgreSQL `:5434` (`somnisense-advanced-postgres`) and isolated Stage 5 DB `:5435`
-- Pre-existing sibling containers (such as `:8088` SOMNISENSE Basic)
-- `F:` drive and raw `ScienceDB_19070.zip` / `MESA` archives
-
----
-
-## 2. First-Time Setup (Per Worktree)
-
-Run once inside your runtime worktree root (`C:\Users\LORD\Downloads\Advanced_Minor\SOMNISENSE_ADVANCED_R7_WT`):
+Open Windows PowerShell 5.1+ in **`C:\Users\LORD\Downloads\Advanced_Minor\SomniSense_Minor`**:
 
 ```powershell
-# 1. Inference Python virtualenv (PyTorch CUDA + FastAPI)
-Push-Location .\inference_service; uv sync --frozen; Pop-Location
-
-# 2. Simulator Python virtualenv
-Push-Location .\simulator_service; uv sync --frozen; Pop-Location
-
-# 3. Frontend packages
-Push-Location .\frontend; npm ci; Pop-Location
-
-# 4. Pre-compile backend classes cleanly (also run automatically on first start-local.ps1 if missing)
-.\backend\mvnw.cmd -f .\backend\pom.xml test-compile
-```
-
-No `.env` secrets need to be saved on disk for daily runtime control: `start-local.ps1` generates fresh transient tokens and disposable PostgreSQL passwords per session, scopes them strictly to the required processes, and deletes the temporary secrets file on `stop-local.ps1`.
-
----
-
-## 3. Daily Startup, Monitoring, and Shutdown
-
-Open one PowerShell window in the runtime worktree root:
-
-```powershell
-# Start all 5 tiers (disposable PG19 on dynamic localhost port -> Inference :8090 -> Simulator :8091 -> Spring Boot :8081 -> Vite :5173)
+# Preferred Project Lead command:
+# - Persistent PostgreSQL 19 (somnisense-uat-pg19, volume somnisense_uat_pgdata, port 127.0.0.1:5440, V1-V25, 29/29 FORCE RLS)
+# - Persistent storage (data\uat_runtime\app_storage\) bound to the UAT DB via .somnisense-storage-owner.json
+# - Simulator DISABLED (SOMNISENSE_SIMULATOR_ENABLED=false; port 8091 not started)
+# - Full P6B 28-file SHA-256 + calibrator commitment verification (bypass prohibited)
+# - Restrictive Windows ACLs on secret files (current user + SYSTEM only)
 .\scripts\runtime\start-local.ps1
-
-# Check live service health, PG19 readiness, GPU busy/idle state, and owned PIDs
-.\scripts\runtime\status-local.ps1
-
-# Safely stop only the owned processes + disposable PG19 container (preserves logs and generated data; idempotent)
-.\scripts\runtime\stop-local.ps1
 ```
 
-- **Application URL:** `http://127.0.0.1:5173/`
-- All services bind strictly to `127.0.0.1` (loopback only; never exposed to LAN or public internet).
-- Runtime enforces single-instance policies: **1 Spring Boot JVM (`-Xmx512m`)**, **1 Uvicorn inference worker (`--workers 1`)**, and singleton GPU fencing (`primary_cuda_gpu`).
+| Command | Purpose |
+|---|---|
+| `.\scripts\runtime\start-local.ps1` *(default: `-Mode uat -AuthMode local-dev`)* | Start persistent personal UAT environment (data survives stop/restart). |
+| `.\scripts\runtime\start-local.ps1 -Mode local` | Start isolated opt-in persistent local environment (`somnisense-local-pg19`, volume `somnisense_local_pgdata`, port `127.0.0.1:5442`, `data\local_runtime\app_storage\`). |
+| `.\scripts\runtime\start-local.ps1 -Mode smoke` | Start isolated disposable smoke-test environment (`somnisense-smoke-pg19-*`, dynamic port, isolated `data\smoke_runtime\r\<8hex>\`). |
+| `.\scripts\runtime\start-local.ps1 -Mode uat -AuthMode oidc` | Start persistent UAT with **Keycloak `26.8.2` OIDC BFF** (after dot-sourcing `infra\keycloak\bootstrap-oidc-test.ps1`). |
+| `.\scripts\runtime\start-local.ps1 -EnableSimulator` | Opt-in simulator `:8091` (requires `simulator_service\.venv`; **not** needed for Release 1 recorded-study workflows). |
+| `.\scripts\runtime\status-local.ps1` *(or `-Mode smoke`, `-Json`)* | Inspect live health, DB lifecycle, `FORCE RLS`, secret ACL status, GPU state, simulator state, and owned PIDs. |
+| `.\scripts\runtime\stop-local.ps1` *(or `-Mode smoke`)* | **Safe shutdown:** gracefully stops `frontend → backend → (optional simulator) → inference`; **aborts DB stop/cleanup and preserves secrets/state if any owned process fails to exit.** Persistent UAT DB volume and `app_storage` are **always preserved**. |
+| `.\scripts\runtime\check-storage-integrity.ps1` | Read-only DB-to-blob orphan & SHA-256 integrity auditor for `uat` and `smoke` modes (zero deletions; does not yet support `local` mode). |
+| `.\scripts\runtime\reset-uat.ps1 -ConfirmReset YES_DELETE_PERSISTENT_UAT_DATA` | Deliberate reset of **only** the persistent UAT container, volume, `app_storage`, and UAT DB credentials (refuses while UAT is running). |
 
 ---
 
-## 4. Using the Local Application
+## 2. Two Clearly Separated Local Modes
 
-1. **Local Development Sign-In:**
-   - Open `http://127.0.0.1:5173/` and click **Sign In** (top-right or **Sign In (Local Dev Auth)** on the Overview page).
-   - Enter a subject identifier (for example `demo.researcher`) and select `researcher_analyst` (or `system_admin`, `clinician_reviewer`, `ml_operator`, `patient`).
-   - The bearer token remains strictly in browser memory (never persisted to `localStorage`/`sessionStorage`). Navigate via the sidebar links rather than browser reload so the in-memory session stays active.
-2. **Create & Upload a Synthetic Recording (`/recordings`):**
-   - Create a synthetic session (`SYNTHETIC_SIM`, `CONTRACT_A_RETROSPECTIVE`), upload PCM16 mono/stereo WAV (`RAW_AUDIO_WAV`, `4,000–48,000 Hz`) and UTF-8 1 Hz SpO2 CSV (`SPO2_1HZ_CSV`, columns `timestamp_s,spo2`), then **Finalize** the session.
-3. **Run Virtual Simulator (`/simulator`):**
-   - Initialize a volatile playback slot over the finalized session and test **Play**, **Pause**, **Resume**, **Seek**, playback speed (`0.125x`–`16x`), and synchronized 1 Hz/audio window reads.
-4. **Run Signal Quality Assessment (`/signal-quality`):**
-   - Trigger retrospective causal SQE `v1.0.1` (default profile `R6_Composite_Hardened6B`) to generate `phase6b_qc_24_v1` audio/SpO2 validity metrics.
-5. **Execute Frozen Model Inference & Inspect Results (`/inference-runs` -> `/event-analysis`):**
-   - Dispatch an async run with `P6B_Hardened6B_DualPath_PlattCal_v1`. `PredictionRunEntity.maxAttempts` remains `1` and automatic retries remain disabled.
-   - Once `COMPLETED`, inspect calibrated probability traces (`CALIBRATED_TRAIN_ONLY`), branch gate weights (`meanGatePhys`, `meanGateAudio`), abstention/masking reasons, and **Predicted Event Rate (/valid hr)** in `/event-analysis`.
+| Mode | PostgreSQL 19 Container & Volume | Storage Root (`C:` approved) | Ordinary `stop-local.ps1` Behavior |
+|---|---|---|---|
+| **`uat` (Default, Preferred)** | `somnisense-uat-pg19` / `somnisense_uat_pgdata` (`127.0.0.1:5440`, configurable via `-UatDbPort`) | `data\uat_runtime\app_storage\` | Stops container (`docker stop`); **preserves DB volume, uploaded files, prediction artifacts, and DB credentials**. |
+| **`local` (Opt-in Persistent)** | `somnisense-local-pg19` / `somnisense_local_pgdata` (`127.0.0.1:5442`, configurable via `-LocalDbPort`) | `data\local_runtime\app_storage\` | Stops container (`docker stop`); **preserves DB volume, uploaded files, prediction artifacts, and DB credentials**. |
+| **`smoke` (Disposable)** | `somnisense-smoke-pg19-<runId>` / ephemeral (`127.0.0.1:<dynamic>`) | `data\smoke_runtime\r\<8hex>\` | Removes **only** the verified owned disposable container and smoke storage dir (never on `-ForceEmergency`); preserves logs. |
+
+**Protected Resources Never Touched:**
+- `127.0.0.1:5434` (`somnisense-advanced-postgres`, frozen `V12`)
+- `127.0.0.1:5435` (`somnisense-stage5-live-postgres`, isolated `V13`)
+- `127.0.0.1:8088` (`SOMNISENSE Basic` containers/DBs)
+- `F:` drive, UNC/network paths, reparse points/junctions, and original `I:` datasets/models
 
 ---
 
-## 5. Inspecting Service Health & Evidence Locations
+## 3. Approved `C:` Paths, Secrets & Bundle Integrity
 
-- **PowerShell Status:** `.\scripts\runtime\status-local.ps1` (or `-Json`)
-- **Backend Health Probes:** `http://127.0.0.1:8081/actuator/health`, `/readiness`, `/liveness`
-- **Admin Audit & Metrics:** Query `/api/v1/audit-logs` or `http://127.0.0.1:8081/actuator/metrics` using a `system_admin` bearer token.
-- **Persistent R7 Artifacts (preserved across `stop-local.ps1`):**
-  - Logs (per-run): `I:\SOMNISENSE_ADVANCED_DATA\runtime_r7\logs\<runId>\`
-  - Storage (`.wav`, `.csv`, published `.npz`): `I:\SOMNISENSE_ADVANCED_DATA\runtime_r7\app_storage\`
-  - Curated Demonstration Package: `I:\SOMNISENSE_ADVANCED_DATA\demo_package\`
+- **Approved roots:** `<project-root>\data\` strictly (git-ignored via `.gitignore:26:/data/`; legacy `C:\SOMNISENSE_ADVANCED_DATA\` removed from `$approvedRoots`). Custom `-RuntimeRoot` or `-BundlesRoot` overrides outside `<project-root>\data\`, on non-`C:` drives, containing `..`, UNC paths, or reparse points/junctions are rejected.
+- **Model bundle location:** `data\runtime_bundles\P6B_Hardened6B_DualPath_PlattCal_v1` (`28` files: `1` manifest + `27` artifacts; `bundle_sha256` `8c4b0169...`, `calibrator_sha256` `30c8c8a2...`). **`-SkipBundleHashes` is prohibited** and fails immediately with `[MODEL_INTEGRITY_BYPASS_FORBIDDEN]`.
+- **Transient secret files:** Both `uat-db-credentials.json` and per-run `secrets-<runId>.json` are created with inheritance disabled and `FullControl` granted strictly to the current Windows user SID and `SYSTEM` (`S-1-5-18`). Ephemeral per-run secrets are deleted **only** after all owned processes confirm exit.
 
 ---
 
-## 6. CPU vs GPU Execution
+## 4. Authentication Modes (Strictly Separated)
 
-- Before launching `:8090`, `start-local.ps1` probes `torch.cuda.is_available()` inside `inference_service\.venv`.
-- When CUDA 12.8 and the RTX 5050 Laptop GPU are available, `inference_service` executes on `cuda` with strict `--workers 1` and PostgreSQL `primary_cuda_gpu` fencing. If CUDA is unavailable, PyTorch falls back to CPU cleanly.
+- **`-AuthMode local-dev` (default):** Runs `--spring.profiles.active=local` with `SOMNISENSE_OIDC_ENABLED=false`. Provides local loopback role-minting (`/dev-auth/token`) **solely** for synthetic testing. Do **not** confuse with Keycloak OIDC SSO or production authentication.
+- **`-AuthMode oidc` (Keycloak `26.8.2` OIDC BFF):** Dot-source `.\infra\keycloak\bootstrap-oidc-test.ps1` first (see [`../engineering/KEYCLOAK_LOCAL_OIDC_RUNBOOK.md`](../engineering/KEYCLOAK_LOCAL_OIDC_RUNBOOK.md)), then launch `.\scripts\runtime\start-local.ps1 -Mode uat -AuthMode oidc`.
 
 ---
 
-## 7. Common Errors & Troubleshooting
+## 5. Persistent Storage & Backup Rule
+
+The persistent UAT database (`somnisense_uat_pgdata`) and `data\uat_runtime\app_storage\` form **one recoverable unit** bound by `.somnisense-storage-owner.json`. Never delete or replace one without the other. See [`../engineering/DATABASE_BACKUP_AND_RESTORE_RUNBOOK.md`](../engineering/DATABASE_BACKUP_AND_RESTORE_RUNBOOK.md) for backup, restore, and orphan-detection procedures.
+
+---
+
+## 6. Troubleshooting
 
 | Error Category | Meaning | Resolution |
 |---|---|---|
-| `[MISSING_DEPENDENCY]` | Missing `.venv`, `node_modules`, Docker daemon, Java, or Maven | Start Docker Desktop and run Section 2 First-Time Setup steps |
-| `[INSUFFICIENT_RESOURCES]` | Critical low disk (`C:`/`I:`) or low RAM warning | Free disk space or close unused desktop apps if host RAM is heavily loaded |
-| `[PORT_CONFLICT]` | Port `8090`, `8091`, `8081`, or `5173` already occupied | Run `status-local.ps1` / `stop-local.ps1` if an R7 session is active, or inspect the external listener (`Get-NetTCPConnection`) — R7 refuses to kill unknown processes |
-| `[DATABASE_STARTUP_ERROR]` | PG19 container or Flyway V1–V14 / RLS check failed | Check Docker Desktop status and inspect `logs\<runId>\flyway.log` |
-| `[MODEL_ARTIFACT_ERROR]` | Missing or SHA-256-mismatched bundle under `I:\SOMNISENSE_ADVANCED_DATA\runtime_bundles` | Verify bundle directory and `bundle_manifest.json` integrity |
-| `[SERVICE_HEALTH_ERROR]` | Service failed `/health` or `/readiness` within timeout | Inspect `inference.*.log`, `simulator.*.log`, `backend.*.log`, or `frontend.*.log` under `runtime_r7\logs\<runId>\` |
-
----
-
-## 8. Local-Only Security Limitations
-
-- Local development uses `LocalDevAuthController` (`/dev-auth/token`) strictly under `--spring.profiles.active=local` bound to `127.0.0.1`; this profile is fail-closed blocked in `prod`.
-- Keycloak OIDC (`:8180`, `oidc-test`) is not started by `start-local.ps1`.
-- Never expose `:5173`, `:8081`, `:8090`, `:8091`, or the disposable PG19 port beyond loopback `127.0.0.1`.
+| `[INVALID_PATH]` | Non-`C:` drive, UNC path, `..`, outside approved roots, or reparse point/junction | Use project-local `C:` paths strictly under `<project-root>\data\` |
+| `[MODEL_INTEGRITY_BYPASS_FORBIDDEN]` | `-SkipBundleHashes` passed | Remove `-SkipBundleHashes`; full SHA-256 verification is mandatory |
+| `[MODEL_ARTIFACT_ERROR]` | Missing/tampered bundle file or `V6` digest mismatch | Restore verified 28-file bundle under `data\runtime_bundles\` |
+| `[SECRET_ACL_ERROR]` | Secret file ACL exposed to an unexpected identity | Inspect ACL via `Get-Acl`; regenerate credentials via clean reset if compromised |
+| `[STORAGE_OWNERSHIP_MISMATCH]` | `app_storage` directory belongs to a different DB/mode/volume | Do not mix smoke/UAT/legacy storage directories |
+| `[STOP_ABORTED_PROCESS_ALIVE]` | An owned process did not exit gracefully or failed ownership check | **DB & secrets were intentionally preserved.** Inspect the reported PID; stop cleanly or pass `-ForceEmergency` (still preserves UAT data) |
+| `[AUTH_CONFIG_ERROR]` | `-AuthMode oidc` invoked without active Keycloak `oidc-test` | Dot-source `infra\keycloak\bootstrap-oidc-test.ps1` first |
+| `[PORT_CONFLICT]` | Port `5440`, `5442`, `8090`, `8081`, or `5173` occupied | Run `status-local.ps1` / `stop-local.ps1`; scripts never kill unknown processes |

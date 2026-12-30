@@ -134,6 +134,37 @@ public class PredictionRunEntity {
     @Column(name = "next_attempt_at")
     private Instant nextAttemptAt;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "asset_source", updatable = false)
+    private DomainEnums.AssetSource assetSource;
+
+    @Column(name = "input_contract_version", updatable = false)
+    private String inputContractVersion;
+
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(name = "input_snapshot_sha256", updatable = false, length = 64, columnDefinition = "char(64)")
+    private String inputSnapshotSha256;
+
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(name = "model_bundle_sha256", updatable = false, length = 64, columnDefinition = "char(64)")
+    private String modelBundleSha256;
+
+    @Column(name = "model_manifest_uri", updatable = false)
+    private String modelManifestUri;
+
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(name = "preprocessing_digest", length = 64, columnDefinition = "char(64)")
+    private String preprocessingDigest;
+
+    @Column(name = "runtime_version")
+    private String runtimeVersion;
+
+    @Column(name = "idempotency_key", updatable = false)
+    private String idempotencyKey;
+
+    @Column(name = "started_at")
+    private Instant startedAt;
+
     protected PredictionRunEntity() {
     }
 
@@ -242,5 +273,45 @@ public class PredictionRunEntity {
     public Instant getHeartbeatAt() { return heartbeatAt; }
     public int getAttemptCount() { return attemptCount; }
     public int getMaxAttempts() { return maxAttempts; }
+    public void bindProvenance(
+            DomainEnums.AssetSource assetSource,
+            String inputContractVersion,
+            String inputSnapshotSha256,
+            String modelBundleSha256,
+            String modelManifestUri,
+            String idempotencyKey
+    ) {
+        this.assetSource = assetSource;
+        this.inputContractVersion = inputContractVersion;
+        this.inputSnapshotSha256 = inputSnapshotSha256;
+        this.modelBundleSha256 = modelBundleSha256;
+        this.modelManifestUri = modelManifestUri;
+        this.idempotencyKey = idempotencyKey;
+    }
+
+    public void markStarted() {
+        if (this.startedAt == null) {
+            this.startedAt = Instant.now();
+        }
+    }
+
+    public void recordExecutionMetadata(String preprocessingDigest, String runtimeVersion) {
+        if (this.preprocessingDigest == null && preprocessingDigest != null) {
+            this.preprocessingDigest = preprocessingDigest;
+        }
+        if (this.runtimeVersion == null && runtimeVersion != null) {
+            this.runtimeVersion = runtimeVersion;
+        }
+    }
+
     public Long getFencingGeneration() { return fencingGeneration; }
+    public DomainEnums.AssetSource getAssetSource() { return assetSource; }
+    public String getInputContractVersion() { return inputContractVersion; }
+    public String getInputSnapshotSha256() { return inputSnapshotSha256; }
+    public String getModelBundleSha256() { return modelBundleSha256; }
+    public String getModelManifestUri() { return modelManifestUri; }
+    public String getPreprocessingDigest() { return preprocessingDigest; }
+    public String getRuntimeVersion() { return runtimeVersion; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public Instant getStartedAt() { return startedAt; }
 }

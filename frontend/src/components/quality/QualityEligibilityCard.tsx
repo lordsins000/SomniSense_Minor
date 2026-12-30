@@ -140,7 +140,7 @@ export function QualityEligibilityCard({
             <Button asChild variant="outline" size="sm">
               <Link to={`/recordings/${encodeURIComponent(session.sessionId)}`}>
                 <Lock className="size-3.5" aria-hidden="true" />
-                <span>Inspect / Finalize in Recordings</span>
+                <span>Inspect / Finalize Study</span>
               </Link>
             </Button>
           </div>

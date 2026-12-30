@@ -92,6 +92,8 @@ export interface AuthSession {
   displayName?: string;
   accountStatus?: AccountLifecycleStatus;
   roles: readonly SomnisenseRole[];
+  platformRoles?: readonly string[];
+  tenantMemberships?: readonly TenantMembershipSummary[];
   issuer: string | null;
   issuedAtIso: string | null;
   expiresAtIso: string;
@@ -556,6 +558,15 @@ export type ConsentEventType = 'GRANTED' | 'WITHDRAWN';
 export interface CreatePatientRequest {
   patientPseudonym: string;
   cohortOrigin: CohortOrigin;
+  displayLabel?: string | null;
+  externalMrn?: string | null;
+  notesSummary?: string | null;
+}
+
+export interface UpdatePatientRequest {
+  displayLabel?: string | null;
+  externalMrn?: string | null;
+  notesSummary?: string | null;
 }
 
 export interface PatientRecordResponse {
@@ -565,7 +576,12 @@ export interface PatientRecordResponse {
   cohortOrigin: CohortOrigin;
   provenance: string;
   portalEligible: boolean;
+  displayLabel?: string | null;
+  externalMrn?: string | null;
+  notesSummary?: string | null;
   createdAt: string;
+  updatedAt?: string;
+  updatedBySubject?: string | null;
   researchDisclaimer: string;
 }
 

@@ -50,7 +50,7 @@ public class SessionController {
     }
 
     @GetMapping
-    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer','system_admin')")
+    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer')")
     public List<ApiDtos.SessionResponse> listSessions(Authentication authentication) {
         return sessionService.listVisibleSessions(authentication);
     }
@@ -60,9 +60,10 @@ public class SessionController {
     public ResponseEntity<ApiDtos.SessionResponse> createSession(
             @Valid @RequestBody ApiDtos.CreateSessionRequest request,
             @org.springframework.web.bind.annotation.RequestHeader(value = "X-Tenant-ID", required = false) UUID tenantId,
+            @org.springframework.web.bind.annotation.RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication
     ) {
-        ApiDtos.SessionResponse created = sessionService.createSession(request, authentication, tenantId);
+        ApiDtos.SessionResponse created = sessionService.createSession(request, authentication, tenantId, idempotencyKey);
         return ResponseEntity
                 .created(URI.create("/api/v1/sessions/" + created.sessionId()))
                 .body(created);
@@ -170,9 +171,10 @@ public class SessionController {
     public ResponseEntity<ApiDtos.PredictionRunResponse> enqueueRun(
             @PathVariable UUID sessionId,
             @Valid @RequestBody(required = false) ApiDtos.CreateRunRequest request,
+            @org.springframework.web.bind.annotation.RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication
     ) {
-        ApiDtos.PredictionRunResponse run = inferenceService.enqueueRun(sessionId, request, authentication);
+        ApiDtos.PredictionRunResponse run = inferenceService.enqueueRun(sessionId, request, idempotencyKey, authentication);
         return ResponseEntity
                 .accepted()
                 .location(URI.create("/api/v1/sessions/" + sessionId + "/runs/" + run.runId()))

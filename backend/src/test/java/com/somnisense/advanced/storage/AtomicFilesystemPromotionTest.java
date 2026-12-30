@@ -187,4 +187,72 @@ class AtomicFilesystemPromotionTest {
         assertThat(Files.readAllBytes(setup.resolveSafeContainedPath(canonical))).containsExactly(newBytes);
         assertThat(Files.readAllBytes(setup.resolveSafeContainedPath(stage2))).containsExactly(thirdBytes);
     }
+
+    @Test
+    void storageFailurePreservesOriginalIoCauseAndDoesNotLeakThroughHttpHandler() throws Exception {
+        var setup = new LocalFilesystemBlobStorageAdapter(props());
+        byte[] payload = "cause-chain-payload".getBytes(StandardCharsets.UTF_8);
+        String digest = sha(payload);
+
+        // 1. promoteVerifiedBlob preserves AtomicMoveNotSupportedException
+        String stage1 = key("attempts/cause-atomic.npz");
+        String canonical1 = key("cause-atomic.npz");
+        setup.commitStagedBlob(staged(setup, payload), stage1);
+        var atomicEx = new AtomicMoveNotSupportedException("C:\\secret\\src.npz", "C:\\secret\\dst.npz", "secret-atomic-detail");
+        var atomicAdapter = new LocalFilesystemBlobStorageAdapter(props(), (s, t, o) -> { throw atomicEx; });
+        assertThatThrownBy(() -> atomicAdapter.promoteVerifiedBlob(stage1, canonical1, digest))
+                .isInstanceOf(ApiExceptions.StorageFailureException.class)
+                .hasMessage("Failed to promote verified artifact into canonical location.")
+                .hasCauseReference(atomicEx);
+
+        // 2. promoteVerifiedBlob preserves FileSystemException (exact class)
+        String stage2 = key("attempts/cause-fs.npz");
+        String canonical2 = key("cause-fs.npz");
+        setup.commitStagedBlob(staged(setup, payload), stage2);
+        var fsEx = new java.nio.file.FileSystemException("C:\\secret\\src.npz", "C:\\secret\\dst.npz", "secret-sharing-detail");
+        var fsAdapter = new LocalFilesystemBlobStorageAdapter(props(), (s, t, o) -> { throw fsEx; });
+        assertThatThrownBy(() -> fsAdapter.promoteVerifiedBlob(stage2, canonical2, digest))
+                .isInstanceOf(ApiExceptions.StorageFailureException.class)
+                .hasMessage("Failed to promote verified artifact into canonical location.")
+                .hasCauseReference(fsEx);
+
+        // 3. promoteVerifiedBlob preserves AccessDeniedException (with existing canonical target -> exhausted retries)
+        setup.commitStagedBlob(staged(setup, payload), canonical2);
+        var accessEx = new java.nio.file.AccessDeniedException("C:\\secret\\patient.wav", "C:\\secret\\canonical.npz", "secret-acl-detail");
+        var accessAdapter = new LocalFilesystemBlobStorageAdapter(props(), (s, t, o) -> { throw accessEx; });
+        Throwable promotedErr = org.assertj.core.api.Assertions.catchThrowable(
+                () -> accessAdapter.promoteVerifiedBlob(stage2, canonical2, digest));
+        assertThat(promotedErr)
+                .isInstanceOf(ApiExceptions.StorageFailureException.class)
+                .hasMessage("Failed to promote verified artifact into canonical location.")
+                .hasCauseReference(accessEx);
+
+        // 4. commitStagedBlob preserves AccessDeniedException
+        var commitAccessEx = new java.nio.file.AccessDeniedException("C:\\secret\\ingest.tmp", "C:\\secret\\asset.wav", "secret-commit-acl");
+        var commitAdapter = new LocalFilesystemBlobStorageAdapter(props(), (s, t, o) -> { throw commitAccessEx; });
+        BlobStoragePort.StagedBlob stagedBlob = staged(setup, payload);
+        try {
+            assertThatThrownBy(() -> commitAdapter.commitStagedBlob(stagedBlob, key("commit-cause.npz")))
+                    .isInstanceOf(ApiExceptions.StorageFailureException.class)
+                    .hasMessage("Failed to commit validated stream asset.")
+                    .hasCauseReference(commitAccessEx);
+        } finally {
+            setup.discardStagedBlob(stagedBlob);
+        }
+
+        // 5. GlobalExceptionHandler does not expose cause, OS details, filesystem paths, or stack traces
+        var handler = new com.somnisense.advanced.web.GlobalExceptionHandler();
+        var req = new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/sessions/test/runs");
+        var pd = handler.handleApiProblem((ApiExceptions.ApiProblemException) promotedErr, req);
+        assertThat(pd.getStatus()).isEqualTo(500);
+        assertThat(pd.getTitle()).isEqualTo("STORAGE_IO_ERROR");
+        assertThat(pd.getProperties()).containsEntry("errorCode", "STORAGE_IO_ERROR");
+        assertThat(pd.getDetail()).isEqualTo("Failed to promote verified artifact into canonical location.");
+        String serialized = pd.toString();
+        assertThat(serialized)
+                .doesNotContain("secret")
+                .doesNotContain("patient.wav")
+                .doesNotContain("AccessDeniedException")
+                .doesNotContain("C:\\");
+    }
 }

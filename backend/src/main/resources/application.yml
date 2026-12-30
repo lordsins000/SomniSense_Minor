@@ -133,3 +133,5 @@ somnisense:
     simulator-service-token: ${SOMNISENSE_SIMULATOR_SERVICE_TOKEN:}
     connect-timeout-seconds: 5
     request-timeout-seconds: 30
+  portal:
+    legacy-ai-summary-enabled: ${SOMNISENSE_LEGACY_AI_SUMMARY_ENABLED:false}

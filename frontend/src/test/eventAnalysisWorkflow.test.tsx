@@ -289,9 +289,9 @@ describe('M1-D5 Lazy Route Loading, RBAC & Cross-Links', () => {
     const first = renderAuthenticatedApp({ initialRoute: `/recordings/${SESSION_SYNC_ID}` });
     await authenticateViaDialog(user);
 
-    await screen.findByText('ADV_SIM_0100');
+    await screen.findByRole('heading', { level: 1, name: 'ADV_SIM_0100' });
     const main = within(screen.getByRole('main'));
-    expect(main.getByRole('link', { name: 'Event Analysis' })).toHaveAttribute(
+    expect(main.getByRole('link', { name: 'Results' })).toHaveAttribute(
       'href',
       `/event-analysis?sessionId=${SESSION_SYNC_ID}`,
     );

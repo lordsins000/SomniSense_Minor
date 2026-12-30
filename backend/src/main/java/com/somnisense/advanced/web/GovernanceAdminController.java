@@ -70,7 +70,10 @@ public class GovernanceAdminController {
 
     @GetMapping("/admin/assignments")
     @PreAuthorize("hasRole('system_admin')")
-    public List<ApiDtos.AdminReviewerAssignmentResponse> listTenantAssignments(Authentication auth) {
+    public List<ApiDtos.AdminReviewerAssignmentResponse> listTenantAssignments(
+            @RequestHeader(value = "X-Tenant-ID", required = false) UUID tenantId,
+            Authentication auth
+    ) {
         return sessionService.listReviewerAssignmentsForAdmin(auth);
     }
 
@@ -88,6 +91,16 @@ public class GovernanceAdminController {
             Authentication auth
     ) {
         return toUserResponse(identityLifecycleService.updateAccountStatus(userId, request.accountStatus(), auth));
+    }
+
+    @PostMapping("/admin/users/{userId}/sessions/revoke")
+    @PreAuthorize("hasRole('system_admin')")
+    public ResponseEntity<java.util.Map<String, Object>> revokeUserSessions(
+            @PathVariable UUID userId,
+            Authentication auth
+    ) {
+        int revoked = identityLifecycleService.revokeUserSessionsForAdmin(userId, auth);
+        return ResponseEntity.ok(java.util.Map.of("userId", userId, "revokedSessions", revoked));
     }
 
     @GetMapping("/admin/users/{userId}/memberships")
@@ -114,6 +127,16 @@ public class GovernanceAdminController {
         return ResponseEntity.status(HttpStatus.CREATED).body(toTenantResponse(created));
     }
 
+    @PatchMapping("/admin/tenants/{tenantId}/status")
+    @PreAuthorize("hasRole('system_admin')")
+    public ApiDtos.TenantResponse updateTenantStatus(
+            @PathVariable UUID tenantId,
+            @Valid @RequestBody ApiDtos.TenantStatusUpdateRequest request,
+            Authentication auth
+    ) {
+        return toTenantResponse(identityLifecycleService.updateTenantStatus(tenantId, request.tenantStatus(), auth));
+    }
+
     @PutMapping("/admin/tenants/{tenantId}/memberships")
     @PreAuthorize("hasRole('system_admin')")
     public ApiDtos.TenantMembershipResponse grantTenantMembership(
@@ -123,6 +146,19 @@ public class GovernanceAdminController {
     ) {
         return identityLifecycleService.grantTenantMembershipDto(
                 tenantId, request.userId(), request.tenantRole(), auth);
+    }
+
+    @PatchMapping("/admin/tenants/{tenantId}/memberships/{userId}/{tenantRole}/status")
+    @PreAuthorize("hasRole('system_admin')")
+    public ApiDtos.TenantMembershipResponse updateTenantMembershipStatus(
+            @PathVariable UUID tenantId,
+            @PathVariable UUID userId,
+            @PathVariable DomainEnums.TenantRole tenantRole,
+            @Valid @RequestBody ApiDtos.MembershipStatusUpdateRequest request,
+            Authentication auth
+    ) {
+        return identityLifecycleService.updateTenantMembershipStatusDto(
+                tenantId, userId, tenantRole, request.membershipStatus(), auth);
     }
 
     @DeleteMapping("/admin/tenants/{tenantId}/memberships/{userId}/{tenantRole}")

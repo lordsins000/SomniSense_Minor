@@ -9,6 +9,7 @@ import type {
   QualityAssessmentResponse,
   SessionResponse,
 } from '@/types/api';
+import type { StudyAssetVersionResponse } from '@/types/api/p2';
 import { ACTIVE_NON_TERMINAL_JOB_STATUSES, TERMINAL_JOB_STATUSES } from '@/types/api';
 import { evaluateQualityEligibility } from '@/lib/quality';
 
@@ -264,8 +265,9 @@ export function evaluateInferenceEligibility(
   qualityAssessments: readonly QualityAssessmentResponse[],
   models: readonly ModelVersionResponse[],
   runs: readonly PredictionRunResponse[],
+  assetVersions?: readonly StudyAssetVersionResponse[],
 ): InferenceEligibilityResult {
-  const qualityEligibility = evaluateQualityEligibility(session, authSession);
+  const qualityEligibility = evaluateQualityEligibility(session, authSession, assetVersions);
   const latestQc = qualityAssessments[0] ?? null;
   const activeModels = models.filter((m) => m.activeForResearch);
   const activeRun = runs.find((r) => isActiveJobStatus(r.jobStatus)) ?? null;
@@ -286,6 +288,33 @@ export function evaluateInferenceEligibility(
   const modelMet = activeModels.length > 0;
   const noActiveRunMet = activeRun === null;
 
+  // Match AuthoritativeAssetResolver.resolveForSession(session, true):
+  // Once ANY study_asset_versions row exists, BOTH mapped non-ERROR RAW_AUDIO_WAV and
+  // SPO2_1HZ_CSV current versions are strictly required for P6B inference.
+  const versionList: readonly StudyAssetVersionResponse[] = assetVersions ?? [];
+  const hasVersionedAssets = versionList.length > 0;
+  const hasValidAudioV2 = versionList.some(
+    (v) =>
+      v.isCurrent &&
+      v.streamKind === 'RAW_AUDIO_WAV' &&
+      (v.mappingStatus === 'AUTO_MAPPED' || v.mappingStatus === 'USER_CONFIRMED') &&
+      v.validationStatus !== 'ERROR',
+  );
+  const hasValidSpo2V2 = versionList.some(
+    (v) =>
+      v.isCurrent &&
+      v.streamKind === 'SPO2_1HZ_CSV' &&
+      (v.mappingStatus === 'AUTO_MAPPED' || v.mappingStatus === 'USER_CONFIRMED') &&
+      v.validationStatus !== 'ERROR',
+  );
+  const missingBothRequiredV2 = hasVersionedAssets && (!hasValidAudioV2 || !hasValidSpo2V2);
+  const sessionPrereqsMet = qualityEligibility.sessionEligible && !missingBothRequiredV2;
+  const missingLabel = !hasValidAudioV2 && !hasValidSpo2V2
+    ? 'RAW_AUDIO_WAV and SPO2_1HZ_CSV'
+    : !hasValidAudioV2
+      ? 'RAW_AUDIO_WAV'
+      : 'SPO2_1HZ_CSV';
+
   const checks: InferenceEligibilityCheckItem[] = [
     {
       key: 'role_and_owner',
@@ -298,11 +327,13 @@ export function evaluateInferenceEligibility(
     {
       key: 'session_prereqs',
       label: 'Finalized Session & Verified Sensor Assets',
-      met: qualityEligibility.sessionEligible,
-      detail: qualityEligibility.sessionEligible
+      met: sessionPrereqsMet,
+      detail: sessionPrereqsMet
         ? 'Finalized CONTRACT_A_RETROSPECTIVE session with verified WAV/SpO2 assets.'
-        : (qualityEligibility.checks.find((c) => c.key !== 'role_and_owner' && !c.met)?.detail ??
-          'Session failed eligibility checks.'),
+        : !qualityEligibility.sessionEligible
+          ? (qualityEligibility.checks.find((c) => c.key !== 'role_and_owner' && !c.met)?.detail ??
+            'Session failed eligibility checks.')
+          : `Both mapped RAW_AUDIO_WAV and SPO2_1HZ_CSV versions are required for P6B inference (missing or unverified: ${missingLabel}).`,
     },
     {
       key: 'quality_assessment',

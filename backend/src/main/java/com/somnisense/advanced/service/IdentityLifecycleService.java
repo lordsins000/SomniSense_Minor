@@ -45,6 +45,8 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
@@ -524,10 +526,20 @@ public class IdentityLifecycleService {
                 }
                 if (activeTenantIds.size() == 1) {
                     resolvedTenantId = activeTenantIds.iterator().next();
-                } else if (hasSystemAdmin && isAdminPatientLinkPath(requestPath)) {
-                    resolvedTenantId = DEFAULT_RESEARCH_TENANT_ID;
                 }
             }
+        }
+
+        if (hasSystemAdmin && explicitTenantId == null && isAdminPatientLinkPath(requestPath)) {
+            return LifecycleDecision.denyWithAudit(
+                    HttpStatus.BAD_REQUEST,
+                    DomainEnums.AccountStatus.ACTIVE,
+                    "TENANT_CONTEXT_REQUIRED",
+                    "Explicit X-Tenant-ID header is required for patient-link administration.",
+                    List.of(),
+                    "ADMIN_PATIENT_USER_LINK_ACCESS",
+                    requestPath
+            );
         }
 
         Set<String> projectedRoleTokens = new LinkedHashSet<>();
@@ -555,6 +567,23 @@ public class IdentityLifecycleService {
         List<GrantedAuthority> authorities = projectedRoleTokens.stream()
                 .<GrantedAuthority>map(SimpleGrantedAuthority::new)
                 .toList();
+
+        if (!hasSystemAdmin && explicitTenantId != null) {
+            final UUID requestedTid = explicitTenantId;
+            boolean memberOfActiveTenant = activeMemberships.stream()
+                    .anyMatch(m -> requestedTid.equals(m.getTenant().getTenantId()));
+            if (!memberOfActiveTenant && !isPendingAllowedEndpoint(requestPath, method)) {
+                return LifecycleDecision.denyWithAudit(
+                        HttpStatus.FORBIDDEN,
+                        DomainEnums.AccountStatus.ACTIVE,
+                        "TENANT_ACCESS_DENIED",
+                        "Actor does not hold an ACTIVE membership in the requested active tenant.",
+                        authorities,
+                        "TENANT_ACCESS",
+                        "tenant:" + requestedTid
+                );
+            }
+        }
 
         if (!hasSystemAdmin && isAdminGovernancePath(requestPath)) {
             return LifecycleDecision.denyWithAudit(
@@ -585,7 +614,7 @@ public class IdentityLifecycleService {
                         HttpStatus.FORBIDDEN,
                         DomainEnums.AccountStatus.ACTIVE,
                         "TENANT_MEMBERSHIP_REQUIRED",
-                        "Active researcher or system_admin privilege in target tenant required before creating a patient.",
+                        "Active researcher or clinician privilege in target tenant required before creating a patient.",
                         authorities,
                         "PATIENT_CREATE",
                         "tenant:" + DEFAULT_RESEARCH_TENANT_ID
@@ -609,8 +638,6 @@ public class IdentityLifecycleService {
         return path != null && (
                 path.startsWith("/api/v1/admin/patients/")
                         || "/api/v1/admin/patient-links".equals(path)
-                        || "/api/v1/patients".equals(path)
-                        || path.startsWith("/api/v1/patients/")
         );
     }
 
@@ -848,6 +875,7 @@ public class IdentityLifecycleService {
                 false,
                 "SESSION_CREATE",
                 false,
+                false,
                 "Actor must hold an ACTIVE researcher_analyst membership in the requested tenant."
         );
     }
@@ -929,47 +957,120 @@ public class IdentityLifecycleService {
         );
     }
 
-    @Transactional
     public UserEntity updateAccountStatus(UUID targetUserId, DomainEnums.AccountStatus nextStatus, Authentication actorAuth) {
-        UserEntity actorUser = requireActiveAdminActor(actorAuth);
-        if (nextStatus != DomainEnums.AccountStatus.ACTIVE) {
-            lockSystemAdminsAndVerifyActor(actorUser, actorAuth, "ADMIN_USER_STATUS_" + nextStatus.name(), "user:" + targetUserId);
-        }
-        UserEntity target = userRepository.findById(targetUserId)
-                .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("USER_NOT_FOUND", "User account not found."));
-
-        if (nextStatus != DomainEnums.AccountStatus.ACTIVE
-                && platformRoleRepository.isUserActiveWithRole(targetUserId, DomainEnums.PlatformRoleName.system_admin)
-                && platformRoleRepository.countActiveUsersWithRole(DomainEnums.PlatformRoleName.system_admin) <= 1L) {
-            throw denyGovernance(
-                    actorAuth,
-                    "ADMIN_USER_STATUS_" + nextStatus.name(),
-                    "user:" + targetUserId,
-                    HttpStatus.CONFLICT,
-                    "LAST_ADMIN_LOCKOUT_PREVENTED",
-                    "Cannot deactivate or suspend the last active system_admin."
-            );
-        }
-        if (actorUser.getUserId().equals(targetUserId) && nextStatus != DomainEnums.AccountStatus.ACTIVE) {
-            throw denyGovernance(
-                    actorAuth,
-                    "ADMIN_USER_STATUS_" + nextStatus.name(),
-                    "user:" + targetUserId,
-                    HttpStatus.CONFLICT,
-                    "SELF_SUSPENSION_FORBIDDEN",
-                    "Administrators cannot suspend or deactivate their own account."
-            );
-        }
-        target.updateStatus(nextStatus);
-        UserEntity saved = userRepository.save(target);
-        auditService.record(actorAuth, "ADMIN_USER_STATUS_" + nextStatus.name(), "user:" + targetUserId, DomainEnums.AuditOutcome.ALLOW);
-        if (nextStatus == DomainEnums.AccountStatus.SUSPENDED && sessionRevocationServiceProvider != null) {
-            SessionRevocationService revocation = sessionRevocationServiceProvider.getIfAvailable();
-            if (revocation != null) {
-                revocation.revokeAllSessionsForUser(saved);
+        UserEntity saved = inWriteTx(() -> {
+            UserEntity actorUser = requireActiveAdminActor(actorAuth);
+            if (nextStatus != DomainEnums.AccountStatus.ACTIVE) {
+                lockSystemAdminsAndVerifyActor(actorUser, actorAuth, "ADMIN_USER_STATUS_" + nextStatus.name(), "user:" + targetUserId);
             }
+            UserEntity target = userRepository.findById(targetUserId)
+                    .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("USER_NOT_FOUND", "User account not found."));
+
+            if (nextStatus != DomainEnums.AccountStatus.ACTIVE
+                    && platformRoleRepository.isUserActiveWithRole(targetUserId, DomainEnums.PlatformRoleName.system_admin)
+                    && platformRoleRepository.countActiveUsersWithRole(DomainEnums.PlatformRoleName.system_admin) <= 1L) {
+                throw denyGovernance(
+                        actorAuth,
+                        "ADMIN_USER_STATUS_" + nextStatus.name(),
+                        "user:" + targetUserId,
+                        HttpStatus.CONFLICT,
+                        "LAST_ADMIN_LOCKOUT_PREVENTED",
+                        "Cannot deactivate or suspend the last active system_admin."
+                );
+            }
+            if (actorUser.getUserId().equals(targetUserId) && nextStatus != DomainEnums.AccountStatus.ACTIVE) {
+                throw denyGovernance(
+                        actorAuth,
+                        "ADMIN_USER_STATUS_" + nextStatus.name(),
+                        "user:" + targetUserId,
+                        HttpStatus.CONFLICT,
+                        "SELF_SUSPENSION_FORBIDDEN",
+                        "Administrators cannot suspend or deactivate their own account."
+                );
+            }
+            target.updateStatus(nextStatus);
+            UserEntity persisted = userRepository.save(target);
+            // Eagerly initialize identity fields before the write transaction closes (open-in-view is false).
+            persisted.getOidcIssuer();
+            persisted.getOidcSubject();
+            auditService.record(actorAuth, "ADMIN_USER_STATUS_" + nextStatus.name(), "user:" + targetUserId, DomainEnums.AuditOutcome.ALLOW);
+            return persisted;
+        });
+        if (nextStatus != DomainEnums.AccountStatus.ACTIVE) {
+            revokeActiveSessionsAfterCommit(saved);
         }
         return saved;
+    }
+
+    @Transactional
+    public TenantEntity updateTenantStatus(
+            UUID tenantId,
+            DomainEnums.TenantStatus nextStatus,
+            Authentication actorAuth
+    ) {
+        requireActiveAdminActor(actorAuth);
+        TenantEntity tenant = tenantRepository.findById(tenantId)
+                .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("TENANT_NOT_FOUND", "Tenant not found."));
+        tenant.setTenantStatus(nextStatus);
+        TenantEntity saved = tenantRepository.save(tenant);
+        auditService.record(actorAuth, "ADMIN_TENANT_STATUS_" + nextStatus.name(), "tenant:" + tenantId, DomainEnums.AuditOutcome.ALLOW);
+        // Multi-tenant users retain sessions in other active tenants; AccountLifecycleFilter
+        // immediately strips roles and denies access for the suspended tenant on the next request.
+        return saved;
+    }
+
+    public int revokeUserSessionsForAdmin(UUID userId, Authentication actorAuth) {
+        // Sequential non-overlapping transactions prevent pool-size-1 deadlock with REQUIRES_NEW revocation.
+        UserEntity target = inWriteTx(() -> {
+            requireActiveAdminActor(actorAuth);
+            UserEntity found = userRepository.findById(userId)
+                    .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("USER_NOT_FOUND", "User account not found."));
+            found.getOidcIssuer();
+            found.getOidcSubject();
+            return found;
+        });
+        int count = revokeActiveSessionsSafely(target);
+        auditService.recordIndependent(actorAuth, "ADMIN_USER_SESSIONS_REVOKE", "user:" + userId, DomainEnums.AuditOutcome.ALLOW);
+        return count;
+    }
+
+    private void revokeActiveSessionsAfterCommit(UserEntity targetUser) {
+        if (targetUser == null || sessionRevocationServiceProvider == null) {
+            return;
+        }
+        // Eagerly initialize FetchType.LAZY UserEntity proxy while the persistence context is open
+        // so post-commit revocation never throws LazyInitializationException when open-in-view is false.
+        targetUser.getOidcIssuer();
+        String oidcSubject = targetUser.getOidcSubject();
+        if (oidcSubject == null || oidcSubject.isBlank()) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            // Use afterCompletion(STATUS_COMMITTED) rather than afterCommit() because Spring invokes
+            // afterCompletion() strictly AFTER doCleanupAfterCompletion() returns the JDBC connection
+            // to the pool, preventing HikariCP pool-size-1 self-deadlock on REQUIRES_NEW revocation.
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status == TransactionSynchronization.STATUS_COMMITTED) {
+                        revokeActiveSessionsSafely(targetUser);
+                    }
+                }
+            });
+            return;
+        }
+        revokeActiveSessionsSafely(targetUser);
+    }
+
+    private int revokeActiveSessionsSafely(UserEntity targetUser) {
+        if (targetUser == null || sessionRevocationServiceProvider == null) {
+            return 0;
+        }
+        SessionRevocationService revocation = sessionRevocationServiceProvider.getIfAvailable();
+        if (revocation == null) {
+            return 0;
+        }
+        return revocation.revokeAllSessionsForUser(targetUser);
     }
 
     @Transactional
@@ -1034,24 +1135,99 @@ public class IdentityLifecycleService {
         return membership;
     }
 
-    @Transactional
-    public void revokeTenantMembership(
+    public ApiDtos.TenantMembershipResponse updateTenantMembershipStatusDto(
             UUID tenantId,
             UUID userId,
             DomainEnums.TenantRole tenantRole,
+            DomainEnums.MembershipStatus nextStatus,
+            Authentication actorAuth
+    ) {
+        record UpdatedMembership(TenantMembershipEntity membership, UUID tenantId, String tenantSlug, UUID userId) {}
+        UpdatedMembership updated = inWriteTx(() -> {
+            TenantMembershipEntity m = persistTenantMembershipStatus(tenantId, userId, tenantRole, nextStatus, actorAuth);
+            return new UpdatedMembership(m, m.getTenant().getTenantId(), m.getTenant().getTenantSlug(), m.getUser().getUserId());
+        });
+        if (nextStatus == DomainEnums.MembershipStatus.SUSPENDED) {
+            revokeActiveSessionsAfterCommit(updated.membership().getUser());
+        }
+        return new ApiDtos.TenantMembershipResponse(
+                updated.membership().getMembershipId(),
+                updated.tenantId(),
+                updated.tenantSlug(),
+                updated.userId(),
+                updated.membership().getTenantRole(),
+                updated.membership().getMembershipStatus(),
+                updated.membership().getCreatedAt()
+        );
+    }
+
+    public TenantMembershipEntity updateTenantMembershipStatus(
+            UUID tenantId,
+            UUID userId,
+            DomainEnums.TenantRole tenantRole,
+            DomainEnums.MembershipStatus nextStatus,
+            Authentication actorAuth
+    ) {
+        TenantMembershipEntity saved = inWriteTx(() ->
+                persistTenantMembershipStatus(tenantId, userId, tenantRole, nextStatus, actorAuth)
+        );
+        if (nextStatus == DomainEnums.MembershipStatus.SUSPENDED) {
+            revokeActiveSessionsAfterCommit(saved.getUser());
+        }
+        return saved;
+    }
+
+    private TenantMembershipEntity persistTenantMembershipStatus(
+            UUID tenantId,
+            UUID userId,
+            DomainEnums.TenantRole tenantRole,
+            DomainEnums.MembershipStatus nextStatus,
             Authentication actorAuth
     ) {
         requireActiveAdminActor(actorAuth);
         TenantMembershipEntity membership = membershipRepository
                 .findByTenant_TenantIdAndUser_UserIdAndTenantRole(tenantId, userId, tenantRole)
                 .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("MEMBERSHIP_NOT_FOUND", "Tenant membership not found."));
-        membershipRepository.delete(membership);
+        membership.setMembershipStatus(nextStatus);
+        TenantMembershipEntity saved = membershipRepository.save(membership);
+        UserEntity targetUser = saved.getUser();
+        targetUser.getOidcIssuer();
+        targetUser.getOidcSubject();
         auditService.record(
                 actorAuth,
-                "ADMIN_TENANT_ROLE_REVOKE",
+                "ADMIN_TENANT_ROLE_STATUS_" + nextStatus.name(),
                 "tenant:" + tenantId + ":user:" + userId + ":" + tenantRole.name(),
                 DomainEnums.AuditOutcome.ALLOW
         );
+        return saved;
+    }
+
+    public void revokeTenantMembership(
+            UUID tenantId,
+            UUID userId,
+            DomainEnums.TenantRole tenantRole,
+            Authentication actorAuth
+    ) {
+        // Commit & release the write JDBC connection BEFORE REQUIRES_NEW session revocation
+        // to avoid HikariCP pool-size-1 self-deadlock.
+        UserEntity targetUser = inWriteTx(() -> {
+            requireActiveAdminActor(actorAuth);
+            TenantMembershipEntity membership = membershipRepository
+                    .findByTenant_TenantIdAndUser_UserIdAndTenantRole(tenantId, userId, tenantRole)
+                    .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("MEMBERSHIP_NOT_FOUND", "Tenant membership not found."));
+            UserEntity user = membership.getUser();
+            user.getOidcIssuer();
+            user.getOidcSubject();
+            membershipRepository.delete(membership);
+            auditService.record(
+                    actorAuth,
+                    "ADMIN_TENANT_ROLE_REVOKE",
+                    "tenant:" + tenantId + ":user:" + userId + ":" + tenantRole.name(),
+                    DomainEnums.AuditOutcome.ALLOW
+            );
+            return user;
+        });
+        revokeActiveSessionsAfterCommit(targetUser);
     }
 
     @Transactional
@@ -1099,54 +1275,61 @@ public class IdentityLifecycleService {
         return toUserDetailDto(saved.getUser());
     }
 
-    @Transactional
     public void revokePlatformRole(
             UUID userId,
             DomainEnums.PlatformRoleName roleName,
             Authentication actorAuth
     ) {
-        UserEntity actorUser = requireActiveAdminActor(actorAuth);
-        if (actorUser.getUserId().equals(userId)) {
-            throw denyGovernance(
-                    actorAuth,
-                    "ADMIN_PLATFORM_ROLE_REVOKE",
-                    "user:" + userId + ":" + roleName.name(),
-                    HttpStatus.FORBIDDEN,
-                    "SELF_ROLE_REVOKE_FORBIDDEN",
-                    "Administrators cannot revoke their own system_admin role."
-            );
-        }
-        if (roleName == DomainEnums.PlatformRoleName.system_admin) {
-            lockSystemAdminsAndVerifyActor(actorUser, actorAuth, "ADMIN_PLATFORM_ROLE_REVOKE", "user:" + userId + ":" + roleName.name());
-        }
-        PlatformRoleEntity existing = platformRoleRepository.findByUser_UserIdAndRoleName(userId, roleName)
-                .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("PLATFORM_ROLE_NOT_FOUND", "Platform role grant not found."));
-        if (roleName == DomainEnums.PlatformRoleName.system_admin
-                && platformRoleRepository.isUserActiveWithRole(userId, DomainEnums.PlatformRoleName.system_admin)
-                && platformRoleRepository.countActiveUsersWithRole(DomainEnums.PlatformRoleName.system_admin) <= 1L) {
-            throw denyGovernance(
-                    actorAuth,
-                    "ADMIN_PLATFORM_ROLE_REVOKE",
-                    "user:" + userId + ":" + roleName.name(),
-                    HttpStatus.CONFLICT,
-                    "LAST_ADMIN_LOCKOUT_PREVENTED",
-                    "Cannot remove the last active system_admin."
-            );
-        }
-        platformRoleRepository.delete(existing);
-        auditService.record(actorAuth, "ADMIN_PLATFORM_ROLE_REVOKE", "user:" + userId + ":" + roleName.name(), DomainEnums.AuditOutcome.ALLOW);
+        UserEntity targetUser = inWriteTx(() -> {
+            UserEntity actorUser = requireActiveAdminActor(actorAuth);
+            if (actorUser.getUserId().equals(userId)) {
+                throw denyGovernance(
+                        actorAuth,
+                        "ADMIN_PLATFORM_ROLE_REVOKE",
+                        "user:" + userId + ":" + roleName.name(),
+                        HttpStatus.FORBIDDEN,
+                        "SELF_ROLE_REVOKE_FORBIDDEN",
+                        "Administrators cannot revoke their own system_admin role."
+                );
+            }
+            if (roleName == DomainEnums.PlatformRoleName.system_admin) {
+                lockSystemAdminsAndVerifyActor(actorUser, actorAuth, "ADMIN_PLATFORM_ROLE_REVOKE", "user:" + userId + ":" + roleName.name());
+            }
+            PlatformRoleEntity existing = platformRoleRepository.findByUser_UserIdAndRoleName(userId, roleName)
+                    .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("PLATFORM_ROLE_NOT_FOUND", "Platform role grant not found."));
+            if (roleName == DomainEnums.PlatformRoleName.system_admin
+                    && platformRoleRepository.isUserActiveWithRole(userId, DomainEnums.PlatformRoleName.system_admin)
+                    && platformRoleRepository.countActiveUsersWithRole(DomainEnums.PlatformRoleName.system_admin) <= 1L) {
+                throw denyGovernance(
+                        actorAuth,
+                        "ADMIN_PLATFORM_ROLE_REVOKE",
+                        "user:" + userId + ":" + roleName.name(),
+                        HttpStatus.CONFLICT,
+                        "LAST_ADMIN_LOCKOUT_PREVENTED",
+                        "Cannot remove the last active system_admin."
+                );
+            }
+            UserEntity user = existing.getUser();
+            user.getOidcIssuer();
+            user.getOidcSubject();
+            platformRoleRepository.delete(existing);
+            auditService.record(actorAuth, "ADMIN_PLATFORM_ROLE_REVOKE", "user:" + userId + ":" + roleName.name(), DomainEnums.AuditOutcome.ALLOW);
+            return user;
+        });
+        revokeActiveSessionsAfterCommit(targetUser);
     }
 
-    @Transactional
     public ApiDtos.UserAccountDetailResponse revokePlatformRoleDto(
             UUID userId,
             DomainEnums.PlatformRoleName roleName,
             Authentication actorAuth
     ) {
         revokePlatformRole(userId, roleName, actorAuth);
-        UserEntity targetUser = userRepository.findById(userId)
-                .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("USER_NOT_FOUND", "User account not found."));
-        return toUserDetailDto(targetUser);
+        return inReadTx(() -> {
+            UserEntity targetUser = userRepository.findById(userId)
+                    .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("USER_NOT_FOUND", "User account not found."));
+            return toUserDetailDto(targetUser);
+        });
     }
 
     public ApiDtos.PatientUserLinkResponse linkPatientPortalUserDto(UUID patientId, UUID userId, Authentication actorAuth) {
@@ -1161,13 +1344,22 @@ public class IdentityLifecycleService {
     }
 
     public TenantEntity resolveActiveTenantForPatientWrite(Authentication actorAuth, UUID requestedTenantId) {
+        return resolveActiveTenantForPatientWrite(actorAuth, requestedTenantId, "PATIENT_CREATE");
+    }
+
+    public TenantEntity resolveActiveTenantForPatientWrite(
+            Authentication actorAuth,
+            UUID requestedTenantId,
+            String auditAction
+    ) {
         return resolveActiveTenantForWrite(
                 actorAuth,
                 requestedTenantId,
                 true,
-                "PATIENT_CREATE",
+                auditAction,
+                false,
                 true,
-                "Actor must hold an ACTIVE researcher_analyst membership in the requested tenant or system_admin."
+                "Actor must hold an ACTIVE researcher_analyst or clinician_reviewer membership in the requested tenant."
         );
     }
 
@@ -1181,6 +1373,7 @@ public class IdentityLifecycleService {
             boolean fallbackToContextTenant,
             String auditAction,
             boolean allowSystemAdmin,
+            boolean allowClinician,
             String membershipDeniedMessage
     ) {
         try {
@@ -1222,7 +1415,10 @@ public class IdentityLifecycleService {
                         && platformRoleRepository.existsByUser_UserIdAndRoleName(actor.getUserId(), DomainEnums.PlatformRoleName.system_admin);
                 boolean isResearcher = membershipRepository.existsByTenant_TenantIdAndUser_UserIdAndTenantRoleAndMembershipStatus(
                         tenant.getTenantId(), actor.getUserId(), DomainEnums.TenantRole.researcher_analyst, DomainEnums.MembershipStatus.ACTIVE);
-                if (!isAdmin && !isResearcher) {
+                boolean isClinician = allowClinician
+                        && membershipRepository.existsByTenant_TenantIdAndUser_UserIdAndTenantRoleAndMembershipStatus(
+                                tenant.getTenantId(), actor.getUserId(), DomainEnums.TenantRole.clinician_reviewer, DomainEnums.MembershipStatus.ACTIVE);
+                if (!isAdmin && !isResearcher && !isClinician) {
                     throw new DeferredDenyAuditException(
                             auditAction,
                             "tenant:" + tenant.getTenantId(),
@@ -1238,51 +1434,71 @@ public class IdentityLifecycleService {
         }
     }
 
-    @Transactional
     public List<ApiDtos.AdminPatientUserLinkDetailResponse> listPatientLinksForAdmin(UUID patientId, Authentication actorAuth) {
-        requireActiveAdminActor(actorAuth);
-        patientRepository.findById(patientId)
-                .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("PATIENT_NOT_FOUND", "Patient record not found."));
-        List<ApiDtos.AdminPatientUserLinkDetailResponse> result = patientUserLinkRepository
-                .findAllByPatient_PatientIdOrderByCreatedAtDesc(patientId)
-                .stream()
-                .map(IdentityLifecycleService::toAdminLinkDetailDto)
-                .toList();
-        auditService.record(actorAuth, "ADMIN_PATIENT_USER_LINKS_READ", "patient:" + patientId, DomainEnums.AuditOutcome.ALLOW);
-        return result;
+        return DbContextHolder.runWithContext(
+                DbContextHolder.getOrEmpty().withAdditionalRole("ROLE_patient_link_resolver"),
+                () -> inWriteTx(() -> {
+                    requireActiveAdminActor(actorAuth);
+                    patientRepository.findById(patientId)
+                            .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("PATIENT_NOT_FOUND", "Patient record not found."));
+                    List<ApiDtos.AdminPatientUserLinkDetailResponse> result = patientUserLinkRepository
+                            .findAllByPatient_PatientIdOrderByCreatedAtDesc(patientId)
+                            .stream()
+                            .map(IdentityLifecycleService::toAdminLinkDetailDto)
+                            .toList();
+                    auditService.record(actorAuth, "ADMIN_PATIENT_USER_LINKS_READ", "patient:" + patientId, DomainEnums.AuditOutcome.ALLOW);
+                    return result;
+                })
+        );
     }
 
-    @Transactional
     public List<ApiDtos.AdminPatientUserLinkDetailResponse> listAllPatientLinksForAdmin(Authentication actorAuth) {
-        requireActiveAdminActor(actorAuth);
-        List<ApiDtos.AdminPatientUserLinkDetailResponse> result = patientUserLinkRepository
-                .findAllByOrderByCreatedAtDesc()
-                .stream()
-                .map(IdentityLifecycleService::toAdminLinkDetailDto)
-                .toList();
-        auditService.record(actorAuth, "ADMIN_PATIENT_USER_LINKS_READ", "system:patient_user_links", DomainEnums.AuditOutcome.ALLOW);
-        return result;
+        return DbContextHolder.runWithContext(
+                DbContextHolder.getOrEmpty().withAdditionalRole("ROLE_patient_link_resolver"),
+                () -> inWriteTx(() -> {
+                    requireActiveAdminActor(actorAuth);
+                    List<ApiDtos.AdminPatientUserLinkDetailResponse> result = patientUserLinkRepository
+                            .findAllByOrderByCreatedAtDesc()
+                            .stream()
+                            .map(IdentityLifecycleService::toAdminLinkDetailDto)
+                            .toList();
+                    auditService.record(actorAuth, "ADMIN_PATIENT_USER_LINKS_READ", "system:patient_user_links", DomainEnums.AuditOutcome.ALLOW);
+                    return result;
+                })
+        );
     }
 
-    @Transactional
     public void revokePatientPortalUser(UUID patientId, UUID userId, Authentication actorAuth) {
-        requireActiveAdminActor(actorAuth);
-        patientRepository.findById(patientId)
-                .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("PATIENT_NOT_FOUND", "Patient record not found."));
-        PatientUserLinkEntity link = patientUserLinkRepository.findByPatient_PatientIdAndUser_UserId(patientId, userId)
-                .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("PATIENT_USER_LINK_NOT_FOUND", "Patient-user portal link not found."));
-        if (link.getLinkStatus() != DomainEnums.LinkStatus.REVOKED) {
-            link.setLinkStatus(DomainEnums.LinkStatus.REVOKED);
-            patientUserLinkRepository.saveAndFlush(link);
+        UserEntity userToRevoke = DbContextHolder.runWithContext(
+                DbContextHolder.getOrEmpty().withAdditionalRole("ROLE_patient_link_resolver"),
+                () -> inWriteTx(() -> {
+                    requireActiveAdminActor(actorAuth);
+                    patientRepository.findById(patientId)
+                            .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("PATIENT_NOT_FOUND", "Patient record not found."));
+                    PatientUserLinkEntity link = patientUserLinkRepository.findByPatient_PatientIdAndUser_UserId(patientId, userId)
+                            .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("PATIENT_USER_LINK_NOT_FOUND", "Patient-user portal link not found."));
+                    UserEntity revokeTarget = null;
+                    if (link.getLinkStatus() != DomainEnums.LinkStatus.REVOKED) {
+                        link.setLinkStatus(DomainEnums.LinkStatus.REVOKED);
+                        patientUserLinkRepository.saveAndFlush(link);
+                        revokeTarget = link.getUser();
+                        revokeTarget.getOidcIssuer();
+                        revokeTarget.getOidcSubject();
+                    }
+                    auditService.record(actorAuth, "ADMIN_PATIENT_USER_REVOKE", "patient:" + patientId + ":user:" + userId, DomainEnums.AuditOutcome.ALLOW);
+                    return revokeTarget;
+                })
+        );
+        if (userToRevoke != null) {
+            revokeActiveSessionsAfterCommit(userToRevoke);
         }
-        auditService.record(actorAuth, "ADMIN_PATIENT_USER_REVOKE", "patient:" + patientId + ":user:" + userId, DomainEnums.AuditOutcome.ALLOW);
     }
 
     private static ApiDtos.AdminPatientUserLinkDetailResponse toAdminLinkDetailDto(PatientUserLinkEntity l) {
         return new ApiDtos.AdminPatientUserLinkDetailResponse(
                 l.getLinkId(),
                 l.getPatient().getPatientId(),
-                l.getPatient().getPatientPseudonym(),
+                null,
                 l.getPatient().getCohortOrigin(),
                 l.getUser().getUserId(),
                 l.getUser().getOidcIssuer(),
@@ -1296,7 +1512,9 @@ public class IdentityLifecycleService {
 
     public PatientUserLinkEntity linkPatientPortalUser(UUID patientId, UUID userId, Authentication actorAuth) {
         try {
-            return inWriteTx(() -> {
+            return DbContextHolder.runWithContext(
+                    DbContextHolder.getOrEmpty().withAdditionalRole("ROLE_patient_link_resolver"),
+                    () -> inWriteTx(() -> {
                 verifyActiveAdminActorInTx(actorAuth);
                 PatientEntity patient = patientRepository.findById(patientId)
                         .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("PATIENT_NOT_FOUND", "Patient record not found."));
@@ -1396,7 +1614,7 @@ public class IdentityLifecycleService {
                 }
                 auditService.record(actorAuth, "ADMIN_PATIENT_USER_LINK", "patient:" + patientId + ":user:" + userId, DomainEnums.AuditOutcome.ALLOW);
                 return link;
-            });
+            }));
         } catch (DeferredDenyAuditException ex) {
             throw denyGovernance(actorAuth, ex.action(), ex.resource(), ex.status(), ex.code(), ex.getMessage());
         }

@@ -96,6 +96,10 @@ public class SessionService {
     }
 
     public ApiDtos.SessionResponse createSession(ApiDtos.CreateSessionRequest req, Authentication auth, UUID requestedTenantId) {
+        return createSession(req, auth, requestedTenantId, null);
+    }
+
+    public ApiDtos.SessionResponse createSession(ApiDtos.CreateSessionRequest req, Authentication auth, UUID requestedTenantId, String idempotencyKey) {
         if (req.cohortOrigin() == DomainEnums.CohortOrigin.MESA) {
             throw new ApiExceptions.InvalidRequestException(
                     "COHORT_ON_HOLD",
@@ -123,19 +127,26 @@ public class SessionService {
         }
 
         // Sequential non-overlapping transactions keep DENY audits safe even under HikariCP pool size 1.
+        String cleanIdemKey = (idempotencyKey != null && !idempotencyKey.isBlank()) ? idempotencyKey.trim() : null;
+        if (cleanIdemKey != null && cleanIdemKey.length() > 128) {
+            throw new ApiExceptions.InvalidRequestException("INVALID_IDEMPOTENCY_KEY", "Idempotency-Key must not exceed 128 characters.");
+        }
         TenantEntity targetTenant = identityLifecycleService.resolveActiveTenantForSessionWrite(auth, requestedTenantId);
         return writeTx.execute(status -> {
-            PatientEntity patient = patientRepository.findByPatientPseudonym(req.patientPseudonym())
+            if (cleanIdemKey != null) {
+                var existing = sessionRepository.findByTenantIdAndOwnerSubjectAndIdempotencyKey(
+                        targetTenant.getTenantId(), auth.getName(), cleanIdemKey);
+                if (existing.isPresent()) {
+                    auditService.record(auth, "SESSION_CREATE_REPLAY", "session:" + existing.get().getSessionId(), DomainEnums.AuditOutcome.ALLOW);
+                    return toSessionResponse(existing.get(), List.of());
+                }
+            }
+            PatientEntity patient = patientRepository.findByTenantIdAndPatientPseudonym(targetTenant.getTenantId(), req.patientPseudonym())
+                    .or(() -> patientRepository.findByTenantIdIsNullAndPatientPseudonym(req.patientPseudonym())
+                            .filter(legacy -> tenantPatientLinkRepository.findByPatient_PatientId(legacy.getPatientId())
+                                    .map(link -> targetTenant.getTenantId().equals(link.getTenant().getTenantId()))
+                                    .orElse(false)))
                     .map(existing -> {
-                        UUID existingTenantId = tenantPatientLinkRepository.findByPatient_PatientId(existing.getPatientId())
-                                .map(link -> link.getTenant().getTenantId())
-                                .orElse(existing.getTenantId());
-                        if (existingTenantId != null && !existingTenantId.equals(targetTenant.getTenantId())) {
-                            throw new ApiExceptions.ConflictException(
-                                    "PATIENT_PSEUDONYM_UNAVAILABLE",
-                                    "Patient pseudonym is already registered."
-                            );
-                        }
                         if (existing.getCohortOrigin() != req.cohortOrigin()) {
                             throw new ApiExceptions.ConflictException(
                                     "PATIENT_COHORT_CONFLICT",
@@ -153,13 +164,13 @@ public class SessionService {
                         } catch (DataIntegrityViolationException ex) {
                             throw new ApiExceptions.ConflictException(
                                     "PATIENT_PSEUDONYM_UNAVAILABLE",
-                                    "Patient pseudonym is already registered."
+                                    "Patient pseudonym is already registered in this tenant."
                             );
                         }
                     });
 
             // V12 AFTER INSERT trigger trg_recording_sessions_sync_tenant_map populates session_tenant_map atomically on flush.
-            RecordingSessionEntity saved = sessionRepository.saveAndFlush(new RecordingSessionEntity(
+            RecordingSessionEntity newSession = new RecordingSessionEntity(
                     patient,
                     auth.getName(),
                     req.syncContract(),
@@ -167,7 +178,9 @@ public class SessionService {
                     req.syncInterceptS(),
                     req.durationSeconds(),
                     targetTenant.getTenantId()
-            ));
+            );
+            newSession.setIdempotencyKey(cleanIdemKey);
+            RecordingSessionEntity saved = sessionRepository.saveAndFlush(newSession);
             identityLifecycleService.findActorUser(auth).ifPresent(actorUser ->
                     sessionOwnerUserMapRepository.save(new SessionOwnerUserMapEntity(saved.getSessionId(), actorUser.getUserId()))
             );
@@ -179,9 +192,7 @@ public class SessionService {
     @Transactional
     public List<ApiDtos.SessionResponse> listVisibleSessions(Authentication auth) {
         List<RecordingSessionEntity> sessions;
-        if (SessionAccessGuard.hasRole(auth, "system_admin")) {
-            sessions = sessionRepository.findAllByOrderByIngestedAtDesc();
-        } else if (SessionAccessGuard.hasRole(auth, "researcher_analyst")) {
+        if (SessionAccessGuard.hasRole(auth, "researcher_analyst")) {
             sessions = sessionRepository.findAllByOwnerSubjectOrderByIngestedAtDesc(auth.getName());
         } else if (SessionAccessGuard.hasRole(auth, "clinician_reviewer")) {
             sessions = sessionRepository.findAssignedSessions(auth.getName());
@@ -278,7 +289,7 @@ public class SessionService {
                 .map(a -> new ApiDtos.AdminReviewerAssignmentResponse(
                         a.getAssignmentId(),
                         a.getSession().getSessionId(),
-                        a.getSession().getPatient().getPatientPseudonym(),
+                        null,
                         a.getSession().getOwnerSubject(),
                         a.getReviewerSubject(),
                         a.getAssignedAt()

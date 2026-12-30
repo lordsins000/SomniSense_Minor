@@ -105,6 +105,27 @@ import tools.jackson.databind.ObjectMapper;
 @ActiveProfiles("local")
 class M3CRlsSpringIntegrationTest {
 
+    // Isolated test double strictly for mock-server queue/worker RLS testing; does NOT claim real P6B runtime readiness.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.somnisense.advanced.service.ModelRuntimeReadinessService modelRuntimeReadinessService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void stubRuntimeReadinessForRlsQueueOrchestration() {
+        org.mockito.Mockito.when(modelRuntimeReadinessService.evaluateReadiness()).thenReturn(
+                new com.somnisense.advanced.service.ModelRuntimeReadinessService.RuntimeReadinessResponse(
+                        true,
+                        com.somnisense.advanced.domain.DomainEnums.RuntimeReadinessStatus.READY,
+                        TEST_MODEL_TAG,
+                        TEST_BUNDLE_SHA,
+                        TEST_MODEL_TAG + "/bundle_manifest.json",
+                        true,
+                        true,
+                        true,
+                        "Isolated RLS queue-orchestration test double (no real P6B weights)."
+                )
+        );
+    }
+
     private static final String TEST_INTERNAL_TOKEN = "m3c-i3-internal-service-token-123456";
     private static final String TEST_MODEL_TAG = "P6B_Hardened6B_DualPath_PlattCal_v1";
     private static final String TEST_BUNDLE_SHA = "b".repeat(64);
@@ -379,14 +400,19 @@ class M3CRlsSpringIntegrationTest {
         String sessAId = createSession(resAJwt, null, "ADV_MESA_8101", "APSAA_V2");
         String sessBId = createSession(resBJwt, tenantBId, "ADV_MESA_8102", "APSAA_V2");
 
-        // D2: Pure system_admin WITHOUT X-Tenant-ID sees 0 clinical sessions; WITH X-Tenant-ID sees only that tenant
+        // P1.3 F-015a: Pure system_admin has no clinical session-list access with or without X-Tenant-ID
         mockMvc.perform(get("/api/v1/sessions")
                         .header("Authorization", "Bearer " + adminJwt))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(0));
+                .andExpect(status().isForbidden());
 
         mockMvc.perform(get("/api/v1/sessions")
                         .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", tenantBId.toString()))
+                .andExpect(status().isForbidden());
+
+        // Tenant-scoped researcher sees strictly their active tenant's sessions
+        mockMvc.perform(get("/api/v1/sessions")
+                        .header("Authorization", "Bearer " + resBJwt)
                         .header("X-Tenant-ID", tenantBId.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[?(@.sessionId=='" + sessBId + "')]").exists())

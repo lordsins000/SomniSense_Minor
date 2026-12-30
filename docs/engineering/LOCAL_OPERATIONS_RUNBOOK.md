@@ -8,10 +8,10 @@ This runbook defines exact startup, health-check, and shutdown procedures for al
 
 | Service | Host & Port | Runtime Engine | Startup Profile / Worker Policy |
 |---|---|---|---|
-| **PostgreSQL 19** | `127.0.0.1:5434` (Canonical `V12`) / `127.0.0.1:5435` (Isolated M5 `V13`) | Docker `postgres:19.0-alpine3.23` (`somnisense-advanced-postgres` / `somnisense-stage5-live-postgres`) | Canonical `:5434` (`V12`) vs isolated M5 Stage 5 `:5435` (`V13`, `somnisense_stage5_live_v13_pgdata`) |
+| **PostgreSQL 19** | Persistent UAT: `127.0.0.1:5440` (`somnisense-uat-pg19`, volume `somnisense_uat_pgdata`) · Isolated persistent local: `127.0.0.1:5442` (`somnisense-local-pg19`, volume `somnisense_local_pgdata`) · Disposable smoke: dynamic loopback port (`somnisense-smoke-pg19-*`) · Protected legacy (do **not** use for UAT): `127.0.0.1:5434` (`V12`) / `127.0.0.1:5435` (`V13`) | Docker `postgres:19.0-alpine3.23` | `start-local.ps1` applies `V1`–`V25` (`29/29` `FORCE RLS`, `103` policies, `NOBYPASSRLS`) via `somnisense_migrator`, then runs backend strictly as `somnisense_app` |
 | **Inference Service** | `127.0.0.1:8090` | Python `3.12.16` FastAPI (`inference_service/.venv`) | **Strictly `--workers 1`** (`_ACTIVE_AUDIO_MEMORY_BYTES`, `_CUDA_EXECUTION_LOCK`, `GpuFencingTracker`, `/internal/v1/cuda-status`) |
-| **Simulator Service** | `127.0.0.1:8091` | Python `3.12.16` FastAPI (`simulator_service/.venv`) | `create_app --factory`, volatile in-memory slot registry (`32` max slots) |
-| **Spring Boot Gateway** | `127.0.0.1:8081` | Java `25` Spring Boot `4.2.0` (`backend/`) | **Always `--spring.profiles.active=local`** (`-Xmx512m`), `SPRING_FLYWAY_ENABLED=false`, single JVM (`Semaphore(1)` + `primary_cuda_gpu`) |
+| **Simulator Service *(Optional)*** | `127.0.0.1:8091` (**DISABLED by default**) | Python `3.12.16` FastAPI (`simulator_service/.venv`) | Opt-in only (`-EnableSimulator` / `SOMNISENSE_SIMULATOR_ENABLED=true`); **not** required for recorded-study upload, review, or inference |
+| **Spring Boot Gateway** | `127.0.0.1:8081` | Java `25` Spring Boot `4.2.0` (`backend/`) | **Always `--spring.profiles.active=local`** (`-Xmx512m`), `SPRING_FLYWAY_ENABLED=false`, single JVM (`Semaphore(1)` + `primary_cuda_gpu`), bounded `2–5 s` `/internal/v1/health` probe client |
 | **React + Vite Frontend** | `127.0.0.1:5173` | Node `26` / Vite `8.4.1` (`frontend/`) | Proxies `/api`, `/dev-auth`, `/actuator/health` -> `127.0.0.1:8081` (optional `:8180` Keycloak `oidc-test`, see [`KEYCLOAK_LOCAL_OIDC_RUNBOOK.md`](./KEYCLOAK_LOCAL_OIDC_RUNBOOK.md)) |
 
 > **Port `8080` Conflict Note:** Port `0.0.0.0:8080` is occupied on the baseline Windows host by an unrelated `httpd.exe` process. Default `prod` profile in `application.yml` binds `8080`, so local development **must** activate `--spring.profiles.active=local`, which binds `127.0.0.1:8081` (`SERVER_PORT:8081`).
@@ -20,7 +20,14 @@ This runbook defines exact startup, health-check, and shutdown procedures for al
 
 ## 2. Transient Multi-Terminal Parent-Process Provisioning
 
-PowerShell `$env:` variables are process-scoped: setting tokens in one terminal will **not** propagate to manually opened separate terminals. To run services in separate console windows with matching ephemeral secrets, use a **single parent PowerShell orchestration window** at the repository root (`C:\Users\LORD\Downloads\Advanced_Minor\SOMNISENSE_ADVANCED`) and launch each service as a child process via `Start-Process`:
+PowerShell `$env:` variables are process-scoped: setting tokens in one terminal will **not** propagate to manually opened separate terminals. The **recommended** single-command workflow at the repository root (`C:\Users\LORD\Downloads\Advanced_Minor\SomniSense_Minor`) is:
+
+```powershell
+# Preferred persistent local UAT startup (simulator disabled, V1-V25, 29/29 FORCE RLS, approved C: paths, ACL-protected secrets)
+.\scripts\runtime\start-local.ps1
+```
+
+For manual debugging in separate console windows, use a **single parent PowerShell orchestration window** at `C:\Users\LORD\Downloads\Advanced_Minor\SomniSense_Minor` and launch each service as a child process via `Start-Process`:
 
 - **Ephemeral & Distinct:** Generate two distinct `48`-character hex tokens (`>= 16` chars each) in PowerShell local variables (`$tokInf`, `$tokSim`).
 - **Least-Privilege Scoping:** Assign only the required token(s) and flags into `$env:` immediately before each `Start-Process` call, then clear transient `$env:` keys before launching the frontend.
@@ -36,9 +43,9 @@ $rng.GetBytes($b); $tokInf = [BitConverter]::ToString($b).Replace('-','')
 $rng.GetBytes($b); $tokSim = [BitConverter]::ToString($b).Replace('-','')
 $rng.Dispose()
 
-# 2. Optional portable storage & bundle roots (forward slashes; omit to use ./data/* defaults or backend .env)
-$env:SOMNISENSE_STORAGE_ROOT = "I:/SOMNISENSE_ADVANCED_DATA/app_storage"
-$env:SOMNISENSE_RUNTIME_BUNDLES_ROOT = "I:/SOMNISENSE_ADVANCED_DATA/runtime_bundles"
+# 2. Portable C: storage & bundle roots (forward slashes; matches application-local.yml defaults; zero I: dependency)
+$env:SOMNISENSE_STORAGE_ROOT = "$PWD/data/uat_runtime/app_storage" -replace '\\','/'
+$env:SOMNISENSE_RUNTIME_BUNDLES_ROOT = "$PWD/data/runtime_bundles" -replace '\\','/'
 ```
 
 ---
@@ -47,22 +54,15 @@ $env:SOMNISENSE_RUNTIME_BUNDLES_ROOT = "I:/SOMNISENSE_ADVANCED_DATA/runtime_bund
 
 Run all commands below from the **same parent PowerShell window** at the repository root. Each `Start-Process` call spawns its service in a dedicated child console window inheriting only the intended environment variables.
 
-### Tier 1 — PostgreSQL (`127.0.0.1:5435` Isolated M5 `V13` vs. `127.0.0.1:5434` Canonical `V12`)
-- **Working Directory:** Repository root (`.`)
-- **Database Selection Guardrail:** Canonical `somnisense-advanced-postgres` (`127.0.0.1:5434`) remains frozen at Flyway `V12` until an authorized `V13` cutover is executed, whereas the M5 application code requires `V13` (`patient_consent_events`, `inference_resource_leases`, `prediction_runs` lease columns). For M5 local integration and academic demonstration, target the isolated Path-B container `somnisense-stage5-live-postgres` on `127.0.0.1:5435` (`13|13`, documented in [M5 Stage 5 Isolated Database Report](../milestones/integration/M5_STAGE5_ISOLATED_DATABASE_REPORT.md)).
-- **Backend startup guard:** The backend validates the effective Spring datasource and Flyway settings before ordinary singleton initialization. It rejects missing or malformed targets, Flyway enabled for the Stage 5 local runtime target (`:5435`), conflicting `local` + `prod` profiles, and canonical loopback `:5434` in any ordinary application profile. Local `:5434` with Flyway disabled is also rejected; use the isolated V13 target. Testcontainers may use Flyway on random noncanonical ports.
-- **Production configuration:** Supply `SOMNISENSE_DB_HOST` and `SPRING_FLYWAY_ENABLED` explicitly; set the latter to `true` only when the selected production database is intended to run configured migrations. Do not point ordinary application startup at canonical local `:5434`. Startup errors omit datasource URLs and credentials.
-- **Startup & Health Check:**
+### Tier 1 — PostgreSQL 19 (Persistent UAT `:5440` vs. Disposable Smoke `<dynamic>`)
+- **Recommended Database Selection:** Use `start-local.ps1 -Mode uat` (`somnisense-uat-pg19`, volume `somnisense_uat_pgdata`, port `127.0.0.1:5440`, `V1`–`V25`, `29/29` `FORCE RLS`) or `start-local.ps1 -Mode smoke` (disposable `somnisense-smoke-pg19-*`, dynamic loopback port).
+- **Protected Legacy Databases (DO NOT use for ordinary UAT):** Canonical `somnisense-advanced-postgres` (`127.0.0.1:5434`, frozen `V12`) and isolated M5 Stage 5 `somnisense-stage5-live-postgres` (`127.0.0.1:5435`, frozen `V13`) are **protected** and rejected/unused by ordinary UAT startup.
+- **Backend startup guard:** `DatabaseStartupSafetyValidator` rejects missing or malformed targets, Flyway enabled for `:5435`, conflicting `local` + `prod` profiles, and canonical loopback `:5434` in any ordinary application profile. Always run normal backend startup with `SPRING_FLYWAY_ENABLED=false` and `somnisense_app` (`NOSUPERUSER`, `NOBYPASSRLS`).
+- **Health Check (Persistent UAT):**
   ```powershell
-  # Canonical V12 container (:5434):
-  docker compose up -d postgres
-  docker inspect --format "{{.State.Health.Status}}" somnisense-advanced-postgres
-
-  # Isolated M5 Stage 5 V13 container (:5435, if provisioned per M5 Stage 5 report):
-  docker start somnisense-stage5-live-postgres
-  docker inspect --format "{{.State.Health.Status}}" somnisense-stage5-live-postgres
+  docker exec somnisense-uat-pg19 pg_isready -U somnisense_pg_admin -d somnisense_uat_db
   ```
-  Expected: `healthy`. For optional local Keycloak (`127.0.0.1:8180`, `oidc-test`), follow [`KEYCLOAK_LOCAL_OIDC_RUNBOOK.md`](./KEYCLOAK_LOCAL_OIDC_RUNBOOK.md) (check available host RAM separately from the `24 GB` installed / `23.64 GiB` OS-usable baseline before running Keycloak concurrently with CUDA `:8090` and sibling Docker workloads, keeping `>= 4–5 GiB` free headroom).
+  For optional local Keycloak (`127.0.0.1:8180`, `oidc-test`), follow [`KEYCLOAK_LOCAL_OIDC_RUNBOOK.md`](./KEYCLOAK_LOCAL_OIDC_RUNBOOK.md) (never launch protected `:5434`/`:5435` for Keycloak UAT).
 
 ### Tier 2 — FastAPI Inference Service (`127.0.0.1:8090`, Single Worker)
 - **Child Working Directory:** `inference_service/`
@@ -102,18 +102,19 @@ Run all commands below from the **same parent PowerShell window** at the reposit
 
 ### Tier 4 — Spring Boot REST Gateway (`127.0.0.1:8081`)
 - **Child Working Directory:** `backend/`
-- **Scoped Environment:** `SOMNISENSE_DB_PORT` (`"5435"` for isolated M5 `V13` DB), `SPRING_FLYWAY_ENABLED="false"` (mandatory on normal application startup so `.env` migrator credentials never execute unintended migrations), both matching tokens (`SOMNISENSE_INTERNAL_SERVICE_TOKEN` = `$tokInf`, `SOMNISENSE_SIMULATOR_SERVICE_TOKEN` = `$tokSim`), and both transient enablement flags (`SOMNISENSE_INFERENCE_ENABLED="true"`, `SOMNISENSE_SIMULATOR_ENABLED="true"`). When invoked via `mvnw.cmd`/`npm.cmd` wrappers, prefer `Start-Process` directly over `cmd.exe /c` string quoting so `-Dspring-boot.run.*` arguments are preserved cleanly.
-- **Safe value check (never print a datasource URL or credentials):** `Write-Output "DB_PORT=$env:SOMNISENSE_DB_PORT FLYWAY=$env:SPRING_FLYWAY_ENABLED PROFILE=local"`. Expected values are `DB_PORT=5435 FLYWAY=false PROFILE=local`. The local YAML defaults the DB port to `:5435` but defaults `SPRING_FLYWAY_ENABLED` to `true`; if the environment/.env override is absent, the startup guard rejects the local `:5435` + Flyway-enabled combination. Explicitly set `SPRING_FLYWAY_ENABLED=false` for ordinary local runtime. An unsafe port or Flyway override is rejected.
-- **Startup Command (Child Console Window):**
+- **Scoped Environment:** `SOMNISENSE_DB_PORT` (persistent UAT `5440` or disposable smoke dynamic port; never protected `:5434` or `:5435`), `SPRING_FLYWAY_ENABLED="false"` (mandatory on normal application startup so `.env` migrator credentials never execute unintended migrations), `SOMNISENSE_INTERNAL_SERVICE_TOKEN` (`$tokInf`), `SOMNISENSE_INFERENCE_ENABLED="true"`, and **`SOMNISENSE_SIMULATOR_ENABLED="false"`** by default (add `$env:SOMNISENSE_SIMULATOR_ENABLED="true"` and `$tokSim` only when explicitly testing optional simulator `:8091`). Note: `--spring.profiles.active=local` enables local role-minting dev auth (`SOMNISENSE_OIDC_ENABLED="false"`), strictly separate from Keycloak `oidc-test` SSO.
+- **Recommended launcher:** Prefer [`../../scripts/runtime/start-local.ps1`](../../scripts/runtime/start-local.ps1), which automates isolated PG19 `V1`–`V25` migration, RLS verification, simulator-disabled startup, ephemeral token scoping, and clean shutdown. See [`../deployment/LOCAL_RUNTIME_QUICKSTART.md`](../deployment/LOCAL_RUNTIME_QUICKSTART.md) and [`./verification/RELEASE_1_FINAL_TECHNICAL_ACCEPTANCE_REPORT.md`](./verification/RELEASE_1_FINAL_TECHNICAL_ACCEPTANCE_REPORT.md).
+- **Safe value check (never print a datasource URL or credentials):** `Write-Output "DB_PORT=$env:SOMNISENSE_DB_PORT FLYWAY=$env:SPRING_FLYWAY_ENABLED SIM=$env:SOMNISENSE_SIMULATOR_ENABLED PROFILE=local"`.
+- **Manual Startup Command (Child Console Window):**
   ```powershell
-  $env:SOMNISENSE_DB_PORT = "5435"
+  $env:SOMNISENSE_DB_PORT = "<disposable-v25-pg19-port>"
   $env:SPRING_FLYWAY_ENABLED = "false"
+  $env:SOMNISENSE_OIDC_ENABLED = "false"
   $env:SOMNISENSE_INTERNAL_SERVICE_TOKEN = $tokInf
-  $env:SOMNISENSE_SIMULATOR_SERVICE_TOKEN = $tokSim
   $env:SOMNISENSE_INFERENCE_ENABLED = "true"
-  $env:SOMNISENSE_SIMULATOR_ENABLED = "true"
+  $env:SOMNISENSE_SIMULATOR_ENABLED = "false"
   Start-Process -FilePath "$PWD\backend\mvnw.cmd" `
-    -ArgumentList "spring-boot:run","-Dspring-boot.run.profiles=local","-Dspring-boot.run.jvmArguments=-Xmx512m" `
+    -ArgumentList "-o","spring-boot:run","-Dspring-boot.run.profiles=local","-Dspring-boot.run.jvmArguments=-Xmx512m" `
     -WorkingDirectory "$PWD\backend"
   ```
 - **Health Check & Expected Response (Parent Shell):**
@@ -158,7 +159,7 @@ Shut down stateless tiers cleanly in reverse order so active async tasks finish 
    Remove-Variable tokInf,tokSim -ErrorAction SilentlyContinue
    @(5173,8081,8090,8091) | ForEach-Object { $p=$_; $c=Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue; Write-Host "PORT ${p}: $(if($c){'LISTEN'}else{'CLOSED'})" }
    ```
-6. **PostgreSQL (`:5434` / `:5435`):** Leave the active container running if continuing local work, or run `docker compose stop postgres` / `docker stop somnisense-stage5-live-postgres`. **Never run `docker compose down -v`.**
+6. **PostgreSQL Lifecycle:** `stop-local.ps1 -Mode uat` runs `docker stop somnisense-uat-pg19` and **preserves** `somnisense_uat_pgdata` + `data\uat_runtime\app_storage\`. `stop-local.ps1 -Mode smoke` removes only the owned disposable smoke container after all owned processes confirm exit. **Never run `docker compose down -v`.** To intentionally reset persistent UAT, use `.\scripts\runtime\reset-uat.ps1 -ConfirmReset YES_DELETE_PERSISTENT_UAT_DATA`.
 
 ---
 

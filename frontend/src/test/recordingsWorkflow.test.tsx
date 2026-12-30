@@ -140,6 +140,39 @@ describe('M1-D2 Recording Management UI workflows and RBAC', () => {
           }),
         );
       }
+      if (url === `/api/v1/sessions/${SESSION_ID}/assets` && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url === `/api/v1/sessions/${SESSION_ID}/readiness` && method === 'GET') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              sessionId: SESSION_ID,
+              technicalReadinessStatus: 'INCOMPLETE',
+              lifecycleStatus: detailSession.lifecycleStatus,
+              clinicalWorkflowStatus: 'DRAFT',
+              canSubmitForProcessing: false,
+              activeModelTag: 'p6b_multimodal_v1',
+              runtimeBundleVerified: true,
+              runtimeBundleNote: 'Ready',
+              modalities: [],
+              currentAssets: [],
+              pendingMappingAssets: [],
+              crossFileAlignmentStatus: 'UNKNOWN',
+              crossFileAlignmentNote: 'No assets',
+              missingRequiredChannels: [],
+              findings: [],
+              disclaimer: 'NON_CLINICAL_RESEARCH_PROTOTYPE_ONLY',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
 
       if (url === `/api/v1/sessions/${SESSION_ID}/finalize` && method === 'POST') {
         if (finalizeConflictFirst) {
@@ -197,11 +230,11 @@ describe('M1-D2 Recording Management UI workflows and RBAC', () => {
       await user.click(screen.getByRole('button', { name: 'Try again' }));
 
       await waitFor(() => {
-        expect(screen.getByText('No visible recording sessions found')).toBeInTheDocument();
+        expect(screen.getByText('No studies created yet')).toBeInTheDocument();
       });
 
       // Open New Session dialog -> create session
-      const newSessionBtns = screen.getAllByRole('button', { name: 'New Session' });
+      const newSessionBtns = screen.getAllByRole('button', { name: 'New Study' });
       await user.click(newSessionBtns[0]);
       const dialog = await screen.findByRole('dialog');
 
@@ -217,7 +250,7 @@ describe('M1-D2 Recording Management UI workflows and RBAC', () => {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.sessions.all });
 
       // Attempt Finalize -> surfaces 409 conflict without marking finalized -> retry succeeds
-      await user.click(screen.getByRole('button', { name: 'Finalize Recording' }));
+      await user.click(screen.getAllByRole('button', { name: 'Finalize Recording' })[0]);
       const finDlg = await screen.findByRole('dialog');
       await user.click(within(finDlg).getByRole('button', { name: 'Confirm Finalization' }));
 
@@ -229,18 +262,18 @@ describe('M1-D2 Recording Management UI workflows and RBAC', () => {
 
       await user.click(within(finDlg).getByRole('button', { name: 'Confirm Finalization' }));
       await waitFor(() => {
-        expect(screen.getByText('Finalized (Streams Locked)')).toBeInTheDocument();
+        expect(screen.getByText('Finalized (Locked)')).toBeInTheDocument();
       });
       expect(screen.queryByRole('button', { name: /Upload RAW_AUDIO_WAV/ })).not.toBeInTheDocument();
 
       // Navigate back to list and test client-side search filter
-      await user.click(screen.getByRole('link', { name: 'Back to Recordings' }));
+      await user.click(screen.getByRole('link', { name: 'Back to Studies' }));
       await waitFor(() => {
-        expect(screen.getByText('Showing 1 of 1 visible')).toBeInTheDocument();
+        expect(screen.getByText('1 of 1')).toBeInTheDocument();
       });
 
-      await user.type(screen.getByLabelText(/Search Pseudonym/), 'DOES_NOT_EXIST');
-      expect(screen.getByText('No recording sessions match the current filters')).toBeInTheDocument();
+      await user.type(screen.getByLabelText('Search'), 'DOES_NOT_EXIST');
+      expect(screen.getByText('No studies match your filters')).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Clear Filters' }));
       expect(screen.getByText('ADV_SIM_0001')).toBeInTheDocument();
       expect(localSetItemSpy).not.toHaveBeenCalled();
@@ -286,7 +319,7 @@ describe('M1-D2 Recording Management UI workflows and RBAC', () => {
       ]);
       await authenticateViaDialog(user);
       await waitFor(() => {
-        expect(screen.getByText('One or More Stored Streams Failed Integrity Verification')).toBeInTheDocument();
+        expect(screen.getByText('Stored Recording Failed Integrity Verification')).toBeInTheDocument();
       });
       expect(screen.queryByRole('button', { name: 'Finalize Recording' })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Upload RAW_AUDIO_WAV/ })).not.toBeInTheDocument();
@@ -372,6 +405,39 @@ describe('M1-D2 Recording Management UI workflows and RBAC', () => {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           }),
+        );
+      }
+      if (url === `/api/v1/sessions/${SESSION_ID}/assets`) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url === `/api/v1/sessions/${SESSION_ID}/readiness`) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              sessionId: SESSION_ID,
+              technicalReadinessStatus: 'INCOMPLETE',
+              lifecycleStatus: currentSession.lifecycleStatus,
+              clinicalWorkflowStatus: 'DRAFT',
+              canSubmitForProcessing: false,
+              activeModelTag: 'p6b_multimodal_v1',
+              runtimeBundleVerified: true,
+              runtimeBundleNote: 'Ready',
+              modalities: [],
+              currentAssets: [],
+              pendingMappingAssets: [],
+              crossFileAlignmentStatus: 'UNKNOWN',
+              crossFileAlignmentNote: 'No assets',
+              missingRequiredChannels: [],
+              findings: [],
+              disclaimer: 'NON_CLINICAL_RESEARCH_PROTOTYPE_ONLY',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
         );
       }
       return Promise.resolve(new Response('{}', { status: 404 }));
@@ -473,10 +539,10 @@ describe('M1-D2 Recording Management UI workflows and RBAC', () => {
     try {
       renderAuthenticatedApp('/recordings', 'researcher.alpha', ['researcher_analyst']);
       await authenticateViaDialog(user);
-      const filterSelect = await screen.findByLabelText('Cohort Origin');
+      const filterSelect = await screen.findByLabelText('Source Cohort');
       expect(within(filterSelect).getByRole('option', { name: 'MESA' })).toBeEnabled();
 
-      await user.click(screen.getAllByRole('button', { name: 'New Session' })[0]);
+      await user.click(screen.getAllByRole('button', { name: 'New Study' })[0]);
       const dialog = await screen.findByRole('dialog');
       const createCohortSelect = within(dialog).getByLabelText(/Cohort Origin/i);
       expect(within(createCohortSelect).getByRole('option', { name: /MESA/i })).toBeDisabled();

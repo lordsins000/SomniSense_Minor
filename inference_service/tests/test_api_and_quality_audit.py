@@ -448,3 +448,76 @@ def test_quality_audit_strict_causality_wav_edge_cases_and_csv_errors(tmp_path: 
             == 400
         )
 
+
+def test_spo2_csv_contract_and_boundaries(tmp_path: Path) -> None:
+    import pytest
+    from somnisense_inference.quality_audit import build_1hz_causal_spo2_grid, read_spo2_csv_series
+    from somnisense_inference.security import InternalSecurityError
+
+    # 1. BOM + quoted cells + boundary values [0, 100] + all supported missing tokens accepted
+    valid_bom = tmp_path / "valid_bom_bounds.csv"
+    valid_bom.write_bytes(
+        '\uFEFF"t_rel_s","spo2_pct"\n"0","0"\n"1","100"\n"2",""\n"3","NaN"\n"4","-"\n"5","na"\n"6","null"\n"7","none"\n'.encode(
+            "utf-8"
+        )
+    )
+    t_arr, s_arr, v_mask = read_spo2_csv_series(valid_bom, max_bytes=100_000)
+    assert len(t_arr) == 8
+    assert float(s_arr[0]) == 0.0 and bool(v_mask[0]) is True
+    assert float(s_arr[1]) == 100.0 and bool(v_mask[1]) is True
+    assert not any(bool(x) for x in v_mask[2:])
+    # Model-input 1 Hz grid still masks < 50% SpO2 to NaN while preserving 100%
+    _, spo2_grid, mask_grid = build_1hz_causal_spo2_grid(t_arr, s_arr)
+    assert float(mask_grid[0]) == 0.0 and np.isnan(spo2_grid[0])
+    assert float(mask_grid[1]) == 1.0 and float(spo2_grid[1]) == 100.0
+
+    # 2. Valid extra column (numeric + missing tokens) accepted
+    extra_ok = tmp_path / "extra_ok.csv"
+    extra_ok.write_text("t_rel_s,spo2_pct,quality_flag\n0,97,1\n1,96,na\n2,95,\n", encoding="utf-8")
+    t_e, s_e, _ = read_spo2_csv_series(extra_ok, max_bytes=100_000)
+    assert len(t_e) == 3 and float(s_e[0]) == 97.0
+
+    # 3. Rejected cases matching frontend/backend contract
+    rejected_cases = {
+        "below_zero": "t_rel_s,spo2_pct\n0,-0.1\n1,97\n",
+        "above_100": "t_rel_s,spo2_pct\n0,97\n1,100.1\n",
+        "empty_header": 't_rel_s,spo2_pct,""\n0,97,1\n',
+        "blank_header": "t_rel_s, ,spo2_pct\n0,1,97\n",
+        "numeric_header": "0,spo2_pct\n1,97\n",
+        "quoted_numeric_header": '"0","spo2_pct"\n"1","97"\n',
+        "invalid_extra": "t_rel_s,spo2_pct,note\n0,97,ok\n1,96,1\n",
+        "inf_extra": "t_rel_s,spo2_pct,flag\n0,97,inf\n",
+        "underscore_num": "t_rel_s,spo2_pct\n0,9_7\n",
+        "unsupported_na_slash": "t_rel_s,spo2_pct\n0,n/a\n1,96\n",
+        "tab_delim": "t_rel_s\tspo2_pct\n0\t97\n",
+        "semi_delim": "t_rel_s;spo2_pct\n0;97\n",
+        "col_mismatch": "t_rel_s,spo2_pct\n0,97,1\n",
+        "unclosed_quote": 't_rel_s,spo2_pct\n0,"97\n',
+        "neg_ts": "t_rel_s,spo2_pct\n-1,97\n",
+        "dup_ts": "t_rel_s,spo2_pct\n0,97\n0,96\n",
+        "too_high_ts": "t_rel_s,spo2_pct\n0,97\n172800,96\n",
+        "header_only": "t_rel_s,spo2_pct\n",
+    }
+    for name, content in rejected_cases.items():
+        p = tmp_path / f"{name}.csv"
+        p.write_text(content, encoding="utf-8")
+        with pytest.raises(InternalSecurityError, match=".") as exc_info:
+            read_spo2_csv_series(p, max_bytes=100_000)
+        assert exc_info.value.status_code == 400, f"Expected 400 for case {name}"
+
+    # 4. Also confirm API endpoint rejects invalid SpO2 > 100 and < 0 with 400 INVALID_CSV_FORMAT
+    client, tok = _make_client(tmp_path)
+    storage_root = tmp_path / "storage"
+    (storage_root / "sessions/sb").mkdir(parents=True, exist_ok=True)
+    (storage_root / "sessions/sb/over.csv").write_text("t_rel_s,spo2_pct\n0,100.1\n", encoding="utf-8")
+    (storage_root / "sessions/sb/under.csv").write_text("t_rel_s,spo2_pct\n0,-0.1\n", encoding="utf-8")
+    with client:
+        for fname in ("over.csv", "under.csv"):
+            res = client.post(
+                "/internal/v1/quality-audit",
+                headers={"X-Internal-Service-Token": tok},
+                json={"session_id": str(uuid.uuid4()), "spo2_uri": f"sessions/sb/{fname}"},
+            )
+            assert res.status_code == 400
+            assert res.json()["error_code"] == "INVALID_CSV_FORMAT"
+
