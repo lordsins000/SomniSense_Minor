@@ -122,9 +122,11 @@ class M5PatientPortalPoolSizeOneIntegrationTest {
         UUID synthPatientId = createPatient(researcherJwt, "ADV_SIM_4101", "SYNTHETIC_SIM");
 
         // DENY inside linkPatientPortalUser must not deadlock on pool size 1
-        mockMvc.perform(put("/api/v1/admin/patients/" + synthPatientId + "/user-links/" + patUserId)
+        mockMvc.perform(post("/api/v1/admin/patients/" + synthPatientId + "/user-links/" + patUserId + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
+                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN"));
 
@@ -143,9 +145,11 @@ class M5PatientPortalPoolSizeOneIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_PORTAL_LINK_REQUIRED"));
 
         // Link -> DENY summary without consent -> grant -> ALLOW summary -> withdraw -> DENY summary
-        mockMvc.perform(put("/api/v1/admin/patients/" + realPatientId + "/user-links/" + patUserId)
+        mockMvc.perform(post("/api/v1/admin/patients/" + realPatientId + "/user-links/" + patUserId + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
+                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isOk());
 
         mockMvc.perform(get("/api/v1/patient/summary")

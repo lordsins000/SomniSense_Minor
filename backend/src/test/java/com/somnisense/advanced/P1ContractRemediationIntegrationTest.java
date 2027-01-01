@@ -316,7 +316,7 @@ class P1ContractRemediationIntegrationTest {
                 postgres.getJdbcUrl(), "somnisense_migrator", "p1_test_mig_pwd")) {
             conn.setAutoCommit(false);
             try (PreparedStatement guc = conn.prepareStatement(
-                    "SELECT set_config('somnisense.tenant_id', ?, true), set_config('somnisense.actor_subject', 'p1_c01_researcher', true), set_config('somnisense.actor_roles', 'ROLE_system_admin', true)")) {
+                    "SELECT set_config('somnisense.tenant_id', ?, true), set_config('somnisense.actor_subject', 'p1_c01_researcher', true), set_config('somnisense.actor_roles', 'ROLE_researcher_analyst', true)")) {
                 guc.setString(1, IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString());
                 guc.execute();
             }

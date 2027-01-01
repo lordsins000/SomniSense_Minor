@@ -365,11 +365,11 @@ class M5Stage3BDurableQueueIntegrationTest {
 
     private UUID insertRun(SeededSession s, String jobStatus, int maxAttempts) {
         UUID runId = UUID.randomUUID();
-        TransactionTemplate adminTx = new TransactionTemplate(txManager);
+        TransactionTemplate tx = new TransactionTemplate(txManager);
         DbContextHolder.runWithContextVoid(
-                DbExecutionContext.authenticatedUser(s.tenantId(), ADMIN_USER_ID, "m5_3b_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3b_admin"),
-                () -> adminTx.executeWithoutResult(status -> jdbcTemplate.update(
+                DbExecutionContext.authenticatedUser(s.tenantId(), ADMIN_USER_ID, "m5_3b_researcher",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3b_researcher"),
+                () -> tx.executeWithoutResult(status -> jdbcTemplate.update(
                         "INSERT INTO public.prediction_runs "
                                 + "(run_id, session_id, model_version_id, job_status, calibration_status, sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules, hysteresis_config, max_attempts) "
                                 + "VALUES (?, ?, ?, ?, 'UNCALIBRATED_RAW', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'v1', true, '{}'::jsonb, ?)",
@@ -380,40 +380,56 @@ class M5Stage3BDurableQueueIntegrationTest {
     }
 
     private void expireLeaseInDb(UUID tenantId, UUID runId) {
-        TransactionTemplate adminTx = new TransactionTemplate(txManager);
-        DbContextHolder.runWithContextVoid(
-                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "m5_3b_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3b_admin"),
-                () -> adminTx.executeWithoutResult(status -> jdbcTemplate.update(
-                        "UPDATE public.prediction_runs SET lease_expires_at = claimed_at WHERE run_id = ?",
-                        runId
-                ))
-        );
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+            c.setAutoCommit(false);
+            try (java.sql.Statement st = c.createStatement()) {
+                st.execute("SELECT pg_catalog.set_config('somnisense.actor_roles', 'ROLE_system_admin', true)");
+            }
+            try (java.sql.PreparedStatement ps = c.prepareStatement(
+                    "UPDATE public.prediction_runs SET lease_expires_at = claimed_at WHERE run_id = ?")) {
+                ps.setObject(1, runId);
+                ps.executeUpdate();
+            }
+            c.commit();
+        } catch (Exception ex) {
+            throw new RuntimeException(ex);
+        }
     }
 
     private void setLeasedState(UUID tenantId, UUID runId, String status, UUID leaseToken, int attemptCount, long gen, boolean expired) {
-        TransactionTemplate adminTx = new TransactionTemplate(txManager);
-        DbContextHolder.runWithContextVoid(
-                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "m5_3b_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3b_admin"),
-                () -> adminTx.executeWithoutResult(tx -> jdbcTemplate.update(
-                        "UPDATE public.prediction_runs SET job_status = ?, worker_id = 'test-worker', worker_lease_token = ?, "
-                                + "claimed_at = clock_timestamp() - interval '10 seconds', "
-                                + "lease_expires_at = " + (expired ? "clock_timestamp() - interval '5 seconds'" : "clock_timestamp() + interval '60 seconds'") + ", "
-                                + "heartbeat_at = clock_timestamp() - interval '10 seconds', "
-                                + "attempt_count = ?, fencing_generation = ? "
-                                + "WHERE run_id = ?",
-                        status, leaseToken, attemptCount, gen, runId
-                ))
-        );
+        String sql = "UPDATE public.prediction_runs SET job_status = ?, worker_id = 'test-worker', worker_lease_token = ?, "
+                + "claimed_at = clock_timestamp() - interval '10 seconds', "
+                + "lease_expires_at = " + (expired ? "clock_timestamp() - interval '5 seconds'" : "clock_timestamp() + interval '60 seconds'") + ", "
+                + "heartbeat_at = clock_timestamp() - interval '10 seconds', "
+                + "attempt_count = ?, fencing_generation = ? "
+                + "WHERE run_id = ?";
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+            c.setAutoCommit(false);
+            try (java.sql.Statement st = c.createStatement()) {
+                st.execute("SELECT pg_catalog.set_config('somnisense.actor_roles', 'ROLE_system_admin', true)");
+            }
+            try (java.sql.PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setString(1, status);
+                ps.setObject(2, leaseToken);
+                ps.setInt(3, attemptCount);
+                ps.setLong(4, gen);
+                ps.setObject(5, runId);
+                ps.executeUpdate();
+            }
+            c.commit();
+        } catch (Exception ex) {
+            throw new RuntimeException(ex);
+        }
     }
 
     private String readRunStatus(UUID tenantId, UUID runId) {
         TransactionTemplate tx = new TransactionTemplate(txManager);
         tx.setReadOnly(true);
         return DbContextHolder.runWithContext(
-                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "m5_3b_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3b_admin"),
+                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "m5_3b_researcher",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3b_researcher"),
                 () -> tx.execute(s -> jdbcTemplate.queryForObject(
                         "SELECT job_status FROM public.prediction_runs WHERE run_id = ?", String.class, runId))
         );
@@ -423,8 +439,8 @@ class M5Stage3BDurableQueueIntegrationTest {
         TransactionTemplate tx = new TransactionTemplate(txManager);
         tx.setReadOnly(true);
         return DbContextHolder.runWithContext(
-                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "m5_3b_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3b_admin"),
+                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "m5_3b_researcher",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3b_researcher"),
                 () -> tx.execute(s -> jdbcTemplate.queryForObject(
                         "SELECT worker_lease_token FROM public.prediction_runs WHERE run_id = ?", UUID.class, runId))
         );

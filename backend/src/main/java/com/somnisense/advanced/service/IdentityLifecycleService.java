@@ -139,6 +139,8 @@ public class IdentityLifecycleService {
     private final Environment environment;
     private final AppProperties appProperties;
     private final ObjectProvider<SessionRevocationService> sessionRevocationServiceProvider;
+    private volatile ObjectProvider<IdentityProviderAdminPort> idpAdminPortProvider;
+    private volatile com.somnisense.advanced.config.IdpAdminProperties idpAdminProperties;
     private volatile TransactionTemplate readTx;
     private volatile TransactionTemplate requiresNewReadTx;
     private volatile TransactionTemplate writeTx;
@@ -185,6 +187,16 @@ public class IdentityLifecycleService {
         this.environment = environment;
         this.appProperties = appProperties;
         this.sessionRevocationServiceProvider = sessionRevocationServiceProvider;
+    }
+
+    @Autowired(required = false)
+    public void setIdpAdminProperties(com.somnisense.advanced.config.IdpAdminProperties idpAdminProperties) {
+        this.idpAdminProperties = idpAdminProperties;
+    }
+
+    @Autowired(required = false)
+    public void setIdpAdminPortProvider(ObjectProvider<IdentityProviderAdminPort> idpAdminPortProvider) {
+        this.idpAdminPortProvider = idpAdminPortProvider;
     }
 
     @Autowired(required = false)
@@ -257,13 +269,34 @@ public class IdentityLifecycleService {
      * PENDING_ACTIVATION user on first login under {@code ROLE_auth_resolver}.
      */
     public UserEntity findOrRegisterOidcPendingUser(String issuer, String subject, String displayName, String email) {
+        return findOrRegisterOidcPendingUser(issuer, subject, displayName, email, false);
+    }
+
+    public UserEntity findOrRegisterOidcPendingUser(
+            String issuer,
+            String subject,
+            String displayName,
+            String email,
+            boolean emailVerified
+    ) {
         String cleanIssuer = issuer.trim();
         String cleanSubject = subject.trim();
         DbExecutionContext resolverCtx = DbExecutionContext.authResolver(cleanIssuer, cleanSubject);
         return DbContextHolder.runWithContext(resolverCtx, () -> {
             Optional<UserEntity> existing = inReadTx(() -> userRepository.findByOidcIssuerAndOidcSubject(cleanIssuer, cleanSubject));
             if (existing.isPresent()) {
-                return existing.get();
+                UserEntity found = existing.get();
+                boolean emailChanged = email != null && !email.isBlank()
+                        && (found.getEmail() == null || !email.trim().equalsIgnoreCase(found.getEmail()));
+                boolean verifiedChanged = found.isEmailVerified() != emailVerified;
+                if (emailChanged || verifiedChanged) {
+                    return inWriteTx(() -> {
+                        userRepository.syncOidcEmailVerification(cleanIssuer, cleanSubject, email, emailVerified);
+                        return userRepository.findByOidcIssuerAndOidcSubject(cleanIssuer, cleanSubject)
+                                .orElse(found);
+                    });
+                }
+                return found;
             }
             try {
                 return inWriteTx(() -> {
@@ -278,6 +311,7 @@ public class IdentityLifecycleService {
                             DomainEnums.AccountStatus.PENDING_ACTIVATION
                     );
                     created.updateProfileFromOidc(displayName, email);
+                    created.updateEmailFromIdp(email, emailVerified);
                     return userRepository.saveAndFlush(created);
                 });
             } catch (DataIntegrityViolationException ex) {
@@ -998,6 +1032,7 @@ public class IdentityLifecycleService {
         });
         if (nextStatus != DomainEnums.AccountStatus.ACTIVE) {
             revokeActiveSessionsAfterCommit(saved);
+            syncIdpDisableAfterCommit(saved);
         }
         return saved;
     }
@@ -1030,6 +1065,7 @@ public class IdentityLifecycleService {
             return found;
         });
         int count = revokeActiveSessionsSafely(target);
+        revokeIdpSessionsBestEffort(target);
         auditService.recordIndependent(actorAuth, "ADMIN_USER_SESSIONS_REVOKE", "user:" + userId, DomainEnums.AuditOutcome.ALLOW);
         return count;
     }
@@ -1071,6 +1107,59 @@ public class IdentityLifecycleService {
             return 0;
         }
         return revocation.revokeAllSessionsForUser(targetUser);
+    }
+
+    private void syncIdpDisableAfterCommit(UserEntity targetUser) {
+        if (targetUser == null || idpAdminPortProvider == null) {
+            return;
+        }
+        String oidcSubject = targetUser.getOidcSubject();
+        if (oidcSubject == null || oidcSubject.isBlank()) {
+            return;
+        }
+        Runnable action = () -> {
+            revokeIdpSessionsBestEffort(targetUser);
+            try {
+                IdentityProviderAdminPort port = idpAdminPortProvider.getIfAvailable();
+                if (port != null && port.isConfigured()) {
+                    port.setUserEnabled(oidcSubject, false);
+                }
+            } catch (RuntimeException ex) {
+                org.slf4j.LoggerFactory.getLogger(IdentityLifecycleService.class)
+                        .warn("Failed to disable suspended user in IdP: {}", ex.getClass().getSimpleName());
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status == TransactionSynchronization.STATUS_COMMITTED) {
+                        action.run();
+                    }
+                }
+            });
+            return;
+        }
+        action.run();
+    }
+
+    private void revokeIdpSessionsBestEffort(UserEntity targetUser) {
+        if (targetUser == null || idpAdminPortProvider == null) {
+            return;
+        }
+        String oidcSubject = targetUser.getOidcSubject();
+        if (oidcSubject == null || oidcSubject.isBlank()) {
+            return;
+        }
+        try {
+            IdentityProviderAdminPort port = idpAdminPortProvider.getIfAvailable();
+            if (port != null && port.isConfigured()) {
+                port.logoutUserSessions(oidcSubject);
+            }
+        } catch (RuntimeException ex) {
+            org.slf4j.LoggerFactory.getLogger(IdentityLifecycleService.class)
+                    .warn("Failed to revoke user sessions in IdP: {}", ex.getClass().getSimpleName());
+        }
     }
 
     @Transactional
@@ -1511,11 +1600,40 @@ public class IdentityLifecycleService {
     }
 
     public PatientUserLinkEntity linkPatientPortalUser(UUID patientId, UUID userId, Authentication actorAuth) {
+        throw new ApiExceptions.ApiProblemException(
+                HttpStatus.GONE,
+                "VERIFICATION_REQUIRED",
+                "Unverified patient-user linking is disabled. Use linkPatientPortalUserVerified with institutional verification metadata."
+        );
+    }
+
+    public PatientUserLinkEntity linkPatientPortalUserVerified(
+            UUID patientId,
+            UUID userId,
+            DomainEnums.PatientVerificationMethod verificationMethod,
+            String verificationNotesSummary,
+            Authentication actorAuth
+    ) {
+        if (verificationMethod == null || verificationMethod == DomainEnums.PatientVerificationMethod.LEGACY_UNRECORDED) {
+            throw new ApiExceptions.InvalidRequestException(
+                    "VERIFICATION_METHOD_REQUIRED",
+                    "An explicit non-legacy institutional identity-verification method is required before linking a patient portal account."
+            );
+        }
         try {
             return DbContextHolder.runWithContext(
                     DbContextHolder.getOrEmpty().withAdditionalRole("ROLE_patient_link_resolver"),
                     () -> inWriteTx(() -> {
-                verifyActiveAdminActorInTx(actorAuth);
+                UserEntity actorUser = verifyActiveAdminActorInTx(actorAuth);
+                if (actorUser.getUserId().equals(userId)) {
+                    throw new DeferredDenyAuditException(
+                            "ADMIN_PATIENT_USER_LINK_VERIFIED",
+                            "patient:" + patientId + ":user:" + userId,
+                            HttpStatus.CONFLICT,
+                            "SELF_VERIFICATION_FORBIDDEN",
+                            "Administrators cannot verify and link their own account to a patient record."
+                    );
+                }
                 PatientEntity patient = patientRepository.findById(patientId)
                         .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("PATIENT_NOT_FOUND", "Patient record not found."));
                 if (patient.getCohortOrigin() == DomainEnums.CohortOrigin.SYNTHETIC_SIM
@@ -1537,6 +1655,18 @@ public class IdentityLifecycleService {
                             HttpStatus.CONFLICT,
                             "USER_NOT_ACTIVE",
                             "Target patient portal account must be ACTIVE."
+                    );
+                }
+                boolean requireEmailVerified = idpAdminProperties != null
+                        ? idpAdminProperties.requireEmailVerified()
+                        : !isLocalDevAutoProvisionEnabled();
+                if (requireEmailVerified && !user.isEmailVerified()) {
+                    throw new DeferredDenyAuditException(
+                            "ADMIN_PATIENT_USER_LINK_VERIFIED",
+                            "patient:" + patientId + ":user:" + userId,
+                            HttpStatus.CONFLICT,
+                            "EMAIL_NOT_VERIFIED",
+                            "Target patient portal account email must be verified before linking."
                     );
                 }
                 TenantEntity tenant = tenantPatientLinkRepository.findByPatient_PatientId(patientId)
@@ -1588,12 +1718,24 @@ public class IdentityLifecycleService {
                 }
                 PatientUserLinkEntity link;
                 try {
-                    link = patientUserLinkRepository.findByPatient_PatientIdAndUser_UserId(patientId, userId)
-                            .map(existing -> {
-                                existing.setLinkStatus(DomainEnums.LinkStatus.ACTIVE);
-                                return patientUserLinkRepository.saveAndFlush(existing);
-                            })
-                            .orElseGet(() -> patientUserLinkRepository.saveAndFlush(new PatientUserLinkEntity(patient, user)));
+                    Optional<PatientUserLinkEntity> existingOpt =
+                            patientUserLinkRepository.findByPatient_PatientIdAndUser_UserId(patientId, userId);
+                    if (existingOpt.isPresent()) {
+                        PatientUserLinkEntity existing = existingOpt.get();
+                        existing.setLinkStatus(DomainEnums.LinkStatus.ACTIVE);
+                        existing.recordVerification(
+                                actorUser.getUserId(), actorUser.getOidcSubject(),
+                                verificationMethod, verificationNotesSummary
+                        );
+                        link = patientUserLinkRepository.saveAndFlush(existing);
+                    } else {
+                        PatientUserLinkEntity fresh = new PatientUserLinkEntity(patient, user);
+                        fresh.recordVerification(
+                                actorUser.getUserId(), actorUser.getOidcSubject(),
+                                verificationMethod, verificationNotesSummary
+                        );
+                        link = patientUserLinkRepository.saveAndFlush(fresh);
+                    }
                 } catch (DataIntegrityViolationException ex) {
                     if (isUniqueConstraintViolation(ex)) {
                         throw new DeferredDenyAuditException(
@@ -1612,7 +1754,12 @@ public class IdentityLifecycleService {
                             "Patient portal link rejected by database invariant."
                     );
                 }
-                auditService.record(actorAuth, "ADMIN_PATIENT_USER_LINK", "patient:" + patientId + ":user:" + userId, DomainEnums.AuditOutcome.ALLOW);
+                auditService.record(
+                        actorAuth,
+                        "ADMIN_PATIENT_USER_LINK_VERIFIED",
+                        "patient:" + patientId + ":user:" + userId + ":method:" + verificationMethod.name(),
+                        DomainEnums.AuditOutcome.ALLOW
+                );
                 return link;
             }));
         } catch (DeferredDenyAuditException ex) {
@@ -1620,7 +1767,7 @@ public class IdentityLifecycleService {
         }
     }
 
-    private void verifyActiveAdminActorInTx(Authentication actorAuth) {
+    private UserEntity verifyActiveAdminActorInTx(Authentication actorAuth) {
         if (actorAuth == null || !actorAuth.isAuthenticated()) {
             throw new ApiExceptions.ApiProblemException(
                     HttpStatus.UNAUTHORIZED,
@@ -1655,6 +1802,7 @@ public class IdentityLifecycleService {
                     "Active platform system_admin privilege required."
             );
         }
+        return actor;
     }
 
     @Transactional(readOnly = true)

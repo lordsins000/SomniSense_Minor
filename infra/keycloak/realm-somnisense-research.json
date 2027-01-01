@@ -6,11 +6,20 @@
   "registrationAllowed": false,
   "registrationEmailAsUsername": false,
   "rememberMe": false,
-  "verifyEmail": false,
+  "verifyEmail": true,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
-  "resetPasswordAllowed": false,
+  "resetPasswordAllowed": true,
   "editUsernameAllowed": false,
+  "roles": {
+    "realm": [
+      { "name": "system_admin", "description": "Platform governance administrator (non-clinical)" },
+      { "name": "researcher_analyst", "description": "Tenant-scoped research analyst" },
+      { "name": "clinician_reviewer", "description": "Assignment-scoped clinician reviewer" },
+      { "name": "ml_operator", "description": "Least-privilege ML runtime operator" },
+      { "name": "patient", "description": "Linked patient portal participant" }
+    ]
+  },
   "bruteForceProtected": true,
   "permanentLockout": false,
   "maxFailureWaitSeconds": 900,
@@ -77,7 +86,7 @@
         "post.logout.redirect.uris": "http://127.0.0.1:5173/*##http://127.0.0.1:8081/*",
         "backchannel.logout.url": "http://host.docker.internal:8081/logout/connect/back-channel/keycloak",
         "backchannel.logout.session.required": "true",
-        "backchannel.logout.revoke.offline.tokens": "false",
+        "backchannel.logout.revoke.offline.tokens": "true",
         "use.refresh.tokens": "true",
         "oidc.ciba.grant.enabled": "false"
       },

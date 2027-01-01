@@ -111,6 +111,17 @@ somnisense:
       max-sessions-per-user: ${SOMNISENSE_MAX_SESSIONS_PER_USER:3}
       post-login-redirect-uri: ${SOMNISENSE_OIDC_POST_LOGIN_REDIRECT_URI:/}
       post-logout-redirect-uri: ${SOMNISENSE_OIDC_POST_LOGOUT_REDIRECT_URI:/}
+    idp-admin:
+      enabled: ${SOMNISENSE_IDP_ADMIN_ENABLED:false}
+      admin-base-url: ${SOMNISENSE_IDP_ADMIN_BASE_URL:}
+      realm: ${SOMNISENSE_IDP_REALM:somnisense-research}
+      token-uri: ${SOMNISENSE_IDP_ADMIN_TOKEN_URI:}
+      client-id: ${SOMNISENSE_IDP_ADMIN_CLIENT_ID:}
+      client-secret: ${SOMNISENSE_IDP_ADMIN_CLIENT_SECRET:}
+      timeout-seconds: ${SOMNISENSE_IDP_ADMIN_TIMEOUT_SECONDS:5}
+      require-email-verified: ${SOMNISENSE_OIDC_REQUIRE_EMAIL_VERIFIED:true}
+  email:
+    provider: ${SOMNISENSE_EMAIL_PROVIDER:disabled}
   async:
     core-pool-size: 2
     max-pool-size: 2

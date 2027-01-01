@@ -201,8 +201,8 @@ class P2QcStage2QualificationTest {
     private void seedAdditionalQueuedRun(UUID tenantId, UUID sessionId, UUID runId, int maxAttempts) {
         TransactionTemplate tx = new TransactionTemplate(txManager);
         DbContextHolder.runWithContextVoid(
-                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "p2qc_s2_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "p2qc_s2_admin"),
+                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "p2qc_s2_res",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "p2qc_s2_res"),
                 () -> tx.executeWithoutResult(s -> {
                     UUID modelId = jdbcTemplate.queryForObject(
                             "SELECT model_version_id FROM public.model_versions LIMIT 1", UUID.class
@@ -217,13 +217,21 @@ class P2QcStage2QualificationTest {
     }
 
     private void expireRunLeaseInDb(UUID tenantId, UUID runId) throws InterruptedException {
-        TransactionTemplate tx = new TransactionTemplate(txManager);
-        DbContextHolder.runWithContextVoid(
-                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "p2qc_s2_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "p2qc_s2_admin"),
-                () -> tx.executeWithoutResult(s -> jdbcTemplate.update(
-                        "UPDATE public.prediction_runs SET lease_expires_at = claimed_at WHERE run_id = ?", runId))
-        );
+        try (Connection conn = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT pg_catalog.set_config('somnisense.actor_roles', 'ROLE_system_admin', true)")) {
+                ps.executeQuery();
+            }
+            try (PreparedStatement upd = conn.prepareStatement(
+                    "UPDATE public.prediction_runs SET lease_expires_at = claimed_at WHERE run_id = ?")) {
+                upd.setObject(1, runId);
+                upd.executeUpdate();
+            }
+            conn.commit();
+        } catch (SQLException ex) {
+            throw new RuntimeException(ex);
+        }
         Thread.sleep(25L);
     }
 
@@ -323,8 +331,8 @@ class P2QcStage2QualificationTest {
     private RunDbSnapshot readRunSnapshot(UUID tenantId, UUID runId) {
         TransactionTemplate tx = new TransactionTemplate(txManager);
         return DbContextHolder.runWithContext(
-                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "p2qc_s2_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "p2qc_s2_admin"),
+                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "p2qc_s2_res",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "p2qc_s2_res"),
                 () -> tx.execute(s -> jdbcTemplate.queryForObject(
                         "SELECT job_status, attempt_count, fencing_generation, output_npz_uri, output_npz_sha256, error_code "
                                 + "FROM public.prediction_runs WHERE run_id = ?",
@@ -410,9 +418,9 @@ class P2QcStage2QualificationTest {
         }
         assertThat(nullTokenSqlState).isEqualTo("42501"); // V13 worker trigger forbids clearing active ownership first
 
-        // 2. Even under admin context bypassing worker trigger, chk_prediction_runs_lease_window rejects lease_expires_at != NULL without worker_lease_token (23514)
+        // 2. Even under superuser/admin context bypassing worker trigger, chk_prediction_runs_lease_window rejects lease_expires_at != NULL without worker_lease_token (23514)
         String checkConstraintSqlState = null;
-        try (Connection conn = DriverManager.getConnection(postgres.getJdbcUrl(), APP_USER, APP_PASS)) {
+        try (Connection conn = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
             conn.setAutoCommit(false);
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT pg_catalog.set_config('somnisense.tenant_id', ?, true), "
