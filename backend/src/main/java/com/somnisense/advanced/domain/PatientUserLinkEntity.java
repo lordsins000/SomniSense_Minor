@@ -24,16 +24,32 @@ public class PatientUserLinkEntity {
     private UUID linkId;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "patient_id", nullable = false)
+    @JoinColumn(name = "patient_id", nullable = false, updatable = false)
     private PatientEntity patient;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "user_id", nullable = false)
+    @JoinColumn(name = "user_id", nullable = false, updatable = false)
     private UserEntity user;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "link_status", nullable = false)
     private DomainEnums.LinkStatus linkStatus = DomainEnums.LinkStatus.ACTIVE;
+
+    @Column(name = "verified_by_user_id")
+    private UUID verifiedByUserId;
+
+    @Column(name = "verified_by_subject")
+    private String verifiedBySubject;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "verification_method")
+    private DomainEnums.PatientVerificationMethod verificationMethod;
+
+    @Column(name = "verified_at")
+    private Instant verifiedAt;
+
+    @Column(name = "verification_notes_summary", length = 500)
+    private String verificationNotesSummary;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
@@ -63,4 +79,24 @@ public class PatientUserLinkEntity {
     }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
+    public UUID getVerifiedByUserId() { return verifiedByUserId; }
+    public String getVerifiedBySubject() { return verifiedBySubject; }
+    public DomainEnums.PatientVerificationMethod getVerificationMethod() { return verificationMethod; }
+    public Instant getVerifiedAt() { return verifiedAt; }
+    public String getVerificationNotesSummary() { return verificationNotesSummary; }
+
+    public void recordVerification(
+            UUID verifiedByUserId,
+            String verifiedBySubject,
+            DomainEnums.PatientVerificationMethod method,
+            String notesSummary
+    ) {
+        Instant now = Instant.now();
+        this.verifiedByUserId = verifiedByUserId;
+        this.verifiedBySubject = verifiedBySubject;
+        this.verificationMethod = method;
+        this.verifiedAt = now;
+        this.verificationNotesSummary = (notesSummary == null || notesSummary.isBlank()) ? null : notesSummary.trim();
+        this.updatedAt = now;
+    }
 }

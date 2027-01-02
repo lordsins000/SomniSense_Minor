@@ -223,9 +223,11 @@ class M5PatientPortalAdversarialIntegrationTest {
                 .andExpect(status().isForbidden());
 
         // 7. Synthetic-patient access denied at API linking AND by V13 PostgreSQL DB trigger (defense in depth)
-        mockMvc.perform(put("/api/v1/admin/patients/" + patSynthId + "/user-links/" + patSynthUserId)
+        mockMvc.perform(post("/api/v1/admin/patients/" + patSynthId + "/user-links/" + patSynthUserId + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", TENANT_A.toString()))
+                        .header("X-Tenant-ID", TENANT_A.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN"));
         assertThatThrownBy(() -> DbContextHolder.runWithContextVoid(
@@ -429,9 +431,11 @@ class M5PatientPortalAdversarialIntegrationTest {
     }
 
     private void linkPatientUser(String adminJwt, UUID tenantId, UUID patientId, UUID userId) throws Exception {
-        mockMvc.perform(put("/api/v1/admin/patients/" + patientId + "/user-links/" + userId)
+        mockMvc.perform(post("/api/v1/admin/patients/" + patientId + "/user-links/" + userId + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", tenantId.toString()))
+                        .header("X-Tenant-ID", tenantId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isOk());
     }
 

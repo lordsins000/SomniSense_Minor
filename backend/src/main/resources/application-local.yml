@@ -30,6 +30,11 @@ somnisense:
     oidc:
       enabled: ${SOMNISENSE_OIDC_ENABLED:false}
       session-cookie-name: ${SOMNISENSE_SESSION_COOKIE_NAME:SOMNISENSE_SESSION}
+    idp-admin:
+      enabled: ${SOMNISENSE_IDP_ADMIN_ENABLED:false}
+      require-email-verified: ${SOMNISENSE_OIDC_REQUIRE_EMAIL_VERIFIED:false}
+  email:
+    provider: ${SOMNISENSE_EMAIL_PROVIDER:test}
   inference:
     enabled: ${SOMNISENSE_INFERENCE_ENABLED:false}
     runtime-bundles-root: ${SOMNISENSE_RUNTIME_BUNDLES_ROOT:./data/runtime_bundles}

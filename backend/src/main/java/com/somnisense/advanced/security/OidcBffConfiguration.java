@@ -1,5 +1,6 @@
 package com.somnisense.advanced.security;
 
+import com.somnisense.advanced.config.IdpAdminProperties;
 import com.somnisense.advanced.config.OidcProperties;
 import com.somnisense.advanced.service.AuditService;
 import com.somnisense.advanced.service.IdentityLifecycleService;
@@ -65,11 +66,22 @@ import tools.jackson.databind.ObjectMapper;
 public class OidcBffConfiguration {
 
     private final OidcProperties oidcProperties;
+    private final IdpAdminProperties idpAdminProperties;
     private final Environment environment;
 
-    public OidcBffConfiguration(OidcProperties oidcProperties, Environment environment) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public OidcBffConfiguration(
+            OidcProperties oidcProperties,
+            IdpAdminProperties idpAdminProperties,
+            Environment environment
+    ) {
         this.oidcProperties = oidcProperties;
+        this.idpAdminProperties = idpAdminProperties;
         this.environment = environment;
+    }
+
+    public OidcBffConfiguration(OidcProperties oidcProperties, Environment environment) {
+        this(oidcProperties, null, environment);
     }
 
     @PostConstruct
@@ -96,6 +108,25 @@ public class OidcBffConfiguration {
         if (isProd && !issuer.startsWith("https://")) {
             throw new IllegalStateException(
                     "FAIL-CLOSED: Production OIDC issuer URI must use HTTPS scheme.");
+        }
+        if (isProd) {
+            requireHttpsIfPresent(oidcProperties.authorizationUri(), "authorizationUri");
+            requireHttpsIfPresent(oidcProperties.tokenUri(), "tokenUri");
+            requireHttpsIfPresent(oidcProperties.jwkSetUri(), "jwkSetUri");
+            requireHttpsIfPresent(oidcProperties.userInfoUri(), "userInfoUri");
+            requireHttpsIfPresent(oidcProperties.endSessionUri(), "endSessionUri");
+            requireHttpsIfPresent(oidcProperties.revocationUri(), "revocationUri");
+            if (idpAdminProperties != null && !idpAdminProperties.requireEmailVerified()) {
+                throw new IllegalStateException(
+                        "FAIL-CLOSED: Production OIDC requires somnisense.security.idp-admin.require-email-verified=true.");
+            }
+        }
+    }
+
+    private static void requireHttpsIfPresent(String uri, String fieldName) {
+        if (!isBlank(uri) && !uri.trim().startsWith("https://")) {
+            throw new IllegalStateException(
+                    "FAIL-CLOSED: Production OIDC " + fieldName + " must use HTTPS scheme.");
         }
     }
 
@@ -250,7 +281,10 @@ public class OidcBffConfiguration {
         String jwkSetUri = reg.getProviderDetails().getJwkSetUri();
         String issuer = reg.getProviderDetails().getIssuerUri();
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
-        decoder.setJwtValidator(buildStrictResourceServerValidator(issuer, oidcProperties.expectedAudience()));
+        boolean requireVerified = idpAdminProperties != null
+                ? idpAdminProperties.requireEmailVerified()
+                : !environment.acceptsProfiles(Profiles.of("local"));
+        decoder.setJwtValidator(buildStrictResourceServerValidator(issuer, oidcProperties.expectedAudience(), requireVerified));
         return decoder;
     }
 
@@ -284,6 +318,15 @@ public class OidcBffConfiguration {
                     subject
             );
             String email = oidcUser.getEmail();
+            boolean emailVerified = Boolean.TRUE.equals(oidcUser.getEmailVerified());
+            boolean requireVerified = idpAdminProperties != null
+                    ? idpAdminProperties.requireEmailVerified()
+                    : !environment.acceptsProfiles(Profiles.of("local"));
+            if (requireVerified && !emailVerified) {
+                throw new org.springframework.security.oauth2.core.OAuth2AuthenticationException(
+                        new OAuth2Error("email_not_verified", "Verified email claim is required before sign-in.", null)
+                );
+            }
 
             String cleanIssuer = issuer.trim();
             String cleanSubject = subject.trim();
@@ -291,8 +334,8 @@ public class OidcBffConfiguration {
                     DbExecutionContext.authResolver(cleanIssuer, cleanSubject),
                     () -> {
                         // Register first-time authenticated OIDC user as PENDING_ACTIVATION with ZERO privileges.
-                        // Repeat logins are strictly read-only.
-                        var user = identityLifecycleService.findOrRegisterOidcPendingUser(cleanIssuer, cleanSubject, displayName, email);
+                        // Repeat logins are strictly read-only except syncing IdP email/verification metadata.
+                        var user = identityLifecycleService.findOrRegisterOidcPendingUser(cleanIssuer, cleanSubject, displayName, email, emailVerified);
                         // Authorities ALWAYS come from PostgreSQL (never from IdP/JWT claims).
                         List<GrantedAuthority> dbAuthorities = identityLifecycleService.loadDbAuthoritiesForUser(user);
                         return new DefaultOidcUser(dbAuthorities, oidcUser.getIdToken(), oidcUser.getUserInfo(), "sub");
@@ -302,6 +345,14 @@ public class OidcBffConfiguration {
     }
 
     public static OAuth2TokenValidator<Jwt> buildStrictResourceServerValidator(String issuer, String expectedAudience) {
+        return buildStrictResourceServerValidator(issuer, expectedAudience, false);
+    }
+
+    public static OAuth2TokenValidator<Jwt> buildStrictResourceServerValidator(
+            String issuer,
+            String expectedAudience,
+            boolean requireEmailVerified
+    ) {
         String cleanExpectedAud = expectedAudience == null ? "" : expectedAudience.trim();
         OAuth2TokenValidator<Jwt> strictResourceValidator = jwt -> {
             List<OAuth2Error> errors = new ArrayList<>();
@@ -311,6 +362,9 @@ public class OidcBffConfiguration {
             List<String> audiences = jwt.getAudience();
             if (cleanExpectedAud.isEmpty() || audiences == null || !audiences.contains(cleanExpectedAud)) {
                 errors.add(new OAuth2Error("invalid_audience", "Bearer JWT aud must include configured expected audience.", null));
+            }
+            if (requireEmailVerified && !Boolean.TRUE.equals(jwt.getClaim("email_verified"))) {
+                errors.add(new OAuth2Error("email_not_verified", "Bearer JWT must include email_verified=true.", null));
             }
             return errors.isEmpty()
                     ? OAuth2TokenValidatorResult.success()

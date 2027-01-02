@@ -292,8 +292,8 @@ class P2QdRecoveryAndFencingIntegrationTest {
     private Map<String, Object> readRow(UUID tenantId, UUID runId) {
         TransactionTemplate tx = new TransactionTemplate(txManager);
         return DbContextHolder.runWithContext(
-                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "qd_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "qd_admin"),
+                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "qd_res",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "qd_res"),
                 () -> tx.execute(s -> jdbcTemplate.queryForMap(
                         "SELECT job_status, worker_id, worker_lease_token, lease_expires_at, heartbeat_at, "
                                 + "next_attempt_at, attempt_count, fencing_generation, error_code, output_npz_uri "
@@ -351,15 +351,19 @@ class P2QdRecoveryAndFencingIntegrationTest {
     }
 
     private void expireRunLeaseDirectly(UUID tenantId, UUID runId) throws Exception {
-        TransactionTemplate adminTx = new TransactionTemplate(txManager);
-        DbContextHolder.runWithContextVoid(
-                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "qd_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "qd_admin"),
-                () -> adminTx.executeWithoutResult(status -> jdbcTemplate.update(
-                        "UPDATE public.prediction_runs SET lease_expires_at = claimed_at WHERE run_id = ?",
-                        runId
-                ))
-        );
+        try (Connection conn = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+            conn.setAutoCommit(false);
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                    "SELECT pg_catalog.set_config('somnisense.actor_roles', 'ROLE_system_admin', true)")) {
+                ps.executeQuery();
+            }
+            try (java.sql.PreparedStatement upd = conn.prepareStatement(
+                    "UPDATE public.prediction_runs SET lease_expires_at = claimed_at WHERE run_id = ?")) {
+                upd.setObject(1, runId);
+                upd.executeUpdate();
+            }
+            conn.commit();
+        }
         Thread.sleep(25L);
     }
 

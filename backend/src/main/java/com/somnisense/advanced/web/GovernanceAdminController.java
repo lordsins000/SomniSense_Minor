@@ -4,6 +4,7 @@ import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.domain.TenantEntity;
 import com.somnisense.advanced.domain.UserEntity;
 import com.somnisense.advanced.service.IdentityLifecycleService;
+import com.somnisense.advanced.service.IdentityProvisioningService;
 import com.somnisense.advanced.service.SessionService;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -29,13 +30,24 @@ public class GovernanceAdminController {
 
     private final IdentityLifecycleService identityLifecycleService;
     private final SessionService sessionService;
+    private final IdentityProvisioningService identityProvisioningService;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public GovernanceAdminController(
+            IdentityLifecycleService identityLifecycleService,
+            SessionService sessionService,
+            IdentityProvisioningService identityProvisioningService
+    ) {
+        this.identityLifecycleService = identityLifecycleService;
+        this.sessionService = sessionService;
+        this.identityProvisioningService = identityProvisioningService;
+    }
 
     public GovernanceAdminController(
             IdentityLifecycleService identityLifecycleService,
             SessionService sessionService
     ) {
-        this.identityLifecycleService = identityLifecycleService;
-        this.sessionService = sessionService;
+        this(identityLifecycleService, sessionService, null);
     }
 
     @GetMapping("/auth/me")
@@ -66,6 +78,36 @@ public class GovernanceAdminController {
                         auth
                 )
         );
+    }
+
+    @PostMapping("/admin/users/invite")
+    @PreAuthorize("hasRole('system_admin')")
+    public ResponseEntity<M1Dtos.InviteUserResponse> inviteUser(
+            @Valid @RequestBody M1Dtos.InviteUserRequest request,
+            Authentication auth
+    ) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(identityProvisioningService.inviteUser(request, auth));
+    }
+
+    @PostMapping("/admin/users/{userId}/password-reset")
+    @PreAuthorize("hasRole('system_admin')")
+    public ResponseEntity<Void> triggerPasswordReset(
+            @PathVariable UUID userId,
+            Authentication auth
+    ) {
+        identityProvisioningService.triggerPasswordReset(userId, auth);
+        return ResponseEntity.accepted().build();
+    }
+
+    @PostMapping("/admin/users/{userId}/verify-email")
+    @PreAuthorize("hasRole('system_admin')")
+    public ResponseEntity<Void> triggerEmailVerification(
+            @PathVariable UUID userId,
+            Authentication auth
+    ) {
+        identityProvisioningService.triggerEmailVerification(userId, auth);
+        return ResponseEntity.accepted().build();
     }
 
     @GetMapping("/admin/assignments")
@@ -220,7 +262,23 @@ public class GovernanceAdminController {
             @RequestHeader(value = "X-Tenant-ID", required = false) UUID tenantId,
             Authentication auth
     ) {
-        return identityLifecycleService.linkPatientPortalUserDto(patientId, userId, auth);
+        throw new ApiExceptions.ApiProblemException(
+                HttpStatus.GONE,
+                "VERIFICATION_REQUIRED",
+                "Unverified patient-user linking is disabled. Use POST /api/v1/admin/patients/{patientId}/user-links/{userId}/verify with institutional verification metadata."
+        );
+    }
+
+    @PostMapping("/admin/patients/{patientId}/user-links/{userId}/verify")
+    @PreAuthorize("hasRole('system_admin')")
+    public M1Dtos.VerifiedPatientLinkResponse linkVerifiedPatientUser(
+            @PathVariable UUID patientId,
+            @PathVariable UUID userId,
+            @Valid @RequestBody M1Dtos.VerifiedPatientLinkRequest request,
+            @RequestHeader(value = "X-Tenant-ID", required = false) UUID tenantId,
+            Authentication auth
+    ) {
+        return identityProvisioningService.linkVerifiedPatientPortalUser(patientId, userId, request, auth);
     }
 
     @DeleteMapping("/admin/patients/{patientId}/user-links/{userId}")

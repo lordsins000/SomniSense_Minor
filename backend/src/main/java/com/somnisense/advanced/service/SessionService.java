@@ -285,12 +285,12 @@ public class SessionService {
     public List<ApiDtos.AdminReviewerAssignmentResponse> listReviewerAssignmentsForAdmin(Authentication auth) {
         identityLifecycleService.requireActiveAdminActor(auth);
         auditService.record(auth, "ADMIN_ASSIGNMENTS_LIST", "tenant:active", DomainEnums.AuditOutcome.ALLOW);
-        return assignmentRepository.findAllWithSessionOrderByAssignedAtDesc().stream()
+        return assignmentRepository.findAllForAdminOrderByAssignedAtDesc().stream()
                 .map(a -> new ApiDtos.AdminReviewerAssignmentResponse(
                         a.getAssignmentId(),
-                        a.getSession().getSessionId(),
+                        a.getSessionId(),
                         null,
-                        a.getSession().getOwnerSubject(),
+                        a.getOwnerSubject(),
                         a.getReviewerSubject(),
                         a.getAssignedAt()
                 ))

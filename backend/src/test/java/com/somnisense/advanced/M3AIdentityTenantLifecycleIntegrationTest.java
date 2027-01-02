@@ -461,9 +461,11 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.reviewerSubject").value("m3a_cli_b"));
 
         // Synthetic simulator patient ADV_SIM_* cannot be bound to portal patient user
-        mockMvc.perform(put("/api/v1/admin/patients/" + synPatientId + "/user-links/" + portalUser.getUserId())
+        mockMvc.perform(post("/api/v1/admin/patients/" + synPatientId + "/user-links/" + portalUser.getUserId() + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
+                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN"));
 
@@ -478,9 +480,11 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn();
         String realPatientId = objectMapper.readTree(realRes.getResponse().getContentAsString()).get("patientId").asText();
-        mockMvc.perform(put("/api/v1/admin/patients/" + realPatientId + "/user-links/" + portalUser.getUserId())
+        mockMvc.perform(post("/api/v1/admin/patients/" + realPatientId + "/user-links/" + portalUser.getUserId() + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
+                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.linkStatus").value("ACTIVE"));
 
@@ -574,9 +578,11 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.reviewerSubject").value("m3a_rem_cli_trim"));
 
-        mockMvc.perform(put("/api/v1/admin/patients/" + pId + "/user-links/" + resUser.getUserId())
+        mockMvc.perform(post("/api/v1/admin/patients/" + pId + "/user-links/" + resUser.getUserId() + "/verify")
                         .header("Authorization", "Bearer " + rootAdminJwt)
-                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
+                        .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_ROLE_MEMBERSHIP_REQUIRED"));
 

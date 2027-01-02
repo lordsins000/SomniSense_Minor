@@ -32,6 +32,16 @@ public class UserEntity {
     @Column(name = "email")
     private String email;
 
+    @Column(name = "email_verified", nullable = false)
+    private boolean emailVerified = false;
+
+    @Column(name = "email_verified_at")
+    private Instant emailVerifiedAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "idp_provisioning_status", nullable = false)
+    private DomainEnums.IdpProvisioningStatus idpProvisioningStatus = DomainEnums.IdpProvisioningStatus.LINKED;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "account_status", nullable = false)
     private DomainEnums.AccountStatus accountStatus = DomainEnums.AccountStatus.PENDING_ACTIVATION;
@@ -71,6 +81,9 @@ public class UserEntity {
     public String getOidcSubject() { return oidcSubject; }
     public String getDisplayName() { return displayName; }
     public String getEmail() { return email; }
+    public boolean isEmailVerified() { return emailVerified; }
+    public Instant getEmailVerifiedAt() { return emailVerifiedAt; }
+    public DomainEnums.IdpProvisioningStatus getIdpProvisioningStatus() { return idpProvisioningStatus; }
     public DomainEnums.AccountStatus getAccountStatus() { return accountStatus; }
     public Instant getActivatedAt() { return activatedAt; }
     public Instant getSuspendedAt() { return suspendedAt; }
@@ -97,6 +110,32 @@ public class UserEntity {
         }
         if (email != null && !email.isBlank() && (this.email == null || this.email.isBlank())) {
             this.email = email.trim();
+            this.updatedAt = Instant.now();
+        }
+    }
+
+    public void updateEmailFromIdp(String email, boolean verified) {
+        Instant now = Instant.now();
+        if (email != null && !email.isBlank()) {
+            String clean = email.trim();
+            if (!clean.equalsIgnoreCase(this.email)) {
+                this.email = clean;
+                this.emailVerified = verified;
+                this.emailVerifiedAt = verified ? now : null;
+                this.updatedAt = now;
+                return;
+            }
+        }
+        if (this.emailVerified != verified) {
+            this.emailVerified = verified;
+            this.emailVerifiedAt = verified ? now : null;
+            this.updatedAt = now;
+        }
+    }
+
+    public void markIdpProvisioningStatus(DomainEnums.IdpProvisioningStatus status) {
+        if (status != null) {
+            this.idpProvisioningStatus = status;
             this.updatedAt = Instant.now();
         }
     }

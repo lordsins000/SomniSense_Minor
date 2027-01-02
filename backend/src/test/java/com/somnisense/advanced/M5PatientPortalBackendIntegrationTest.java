@@ -179,8 +179,10 @@ class M5PatientPortalBackendIntegrationTest {
                 .andExpect(status().isForbidden());
 
         // 2. Admin link guards: non-admin denied, synthetic forbidden, wrong tenant denied, 1:1 enforced, revoke & relink works
-        mockMvc.perform(put("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA1UserId)
-                        .header("Authorization", "Bearer " + researcherJwt))
+        mockMvc.perform(post("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA1UserId + "/verify")
+                        .header("Authorization", "Bearer " + researcherJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/admin/patient-links")
                         .header("Authorization", "Bearer " + reviewerJwt))
@@ -192,43 +194,62 @@ class M5PatientPortalBackendIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("TENANT_CONTEXT_REQUIRED"));
 
-        // Synthetic patient linking forbidden
-        mockMvc.perform(put("/api/v1/admin/patients/" + patASynth + "/user-links/" + patientA1UserId)
+        // Legacy unverified PUT endpoint fails closed (410 GONE)
+        mockMvc.perform(put("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA1UserId)
                         .header("Authorization", "Bearer " + adminJwt)
                         .header("X-Tenant-ID", TENANT_A.toString()))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.errorCode").value("VERIFICATION_REQUIRED"));
+
+        // Synthetic patient linking forbidden
+        mockMvc.perform(post("/api/v1/admin/patients/" + patASynth + "/user-links/" + patientA1UserId + "/verify")
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .header("X-Tenant-ID", TENANT_A.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN"));
 
         // Linking Tenant A patient to Tenant B user rejected (missing ACTIVE patient membership in Tenant A)
-        mockMvc.perform(put("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientB1UserId)
+        mockMvc.perform(post("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientB1UserId + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", TENANT_A.toString()))
+                        .header("X-Tenant-ID", TENANT_A.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_ROLE_MEMBERSHIP_REQUIRED"));
 
         // Valid 1:1 links in Tenant A & Tenant B
-        mockMvc.perform(put("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA1UserId)
+        mockMvc.perform(post("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA1UserId + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", TENANT_A.toString()))
+                        .header("X-Tenant-ID", TENANT_A.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.linkStatus").value("ACTIVE"));
 
-        mockMvc.perform(put("/api/v1/admin/patients/" + patB1 + "/user-links/" + patientB1UserId)
+        mockMvc.perform(post("/api/v1/admin/patients/" + patB1 + "/user-links/" + patientB1UserId + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", tenantB.toString()))
+                        .header("X-Tenant-ID", tenantB.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.linkStatus").value("ACTIVE"));
 
         // Second user for same patient -> 409 PATIENT_ALREADY_LINKED; same user for second patient -> 409 USER_ALREADY_LINKED_TO_PATIENT
-        mockMvc.perform(put("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA2UserId)
+        mockMvc.perform(post("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA2UserId + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", TENANT_A.toString()))
+                        .header("X-Tenant-ID", TENANT_A.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_ALREADY_LINKED"));
 
-        mockMvc.perform(put("/api/v1/admin/patients/" + patA2 + "/user-links/" + patientA1UserId)
+        mockMvc.perform(post("/api/v1/admin/patients/" + patA2 + "/user-links/" + patientA1UserId + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", TENANT_A.toString()))
+                        .header("X-Tenant-ID", TENANT_A.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("USER_ALREADY_LINKED_TO_PATIENT"));
 
@@ -405,9 +426,11 @@ class M5PatientPortalBackendIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.errorCode").value("PATIENT_PORTAL_LINK_REQUIRED"));
 
-        mockMvc.perform(put("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA2UserId)
+        mockMvc.perform(post("/api/v1/admin/patients/" + patA1 + "/user-links/" + patientA2UserId + "/verify")
                         .header("Authorization", "Bearer " + adminJwt)
-                        .header("X-Tenant-ID", TENANT_A.toString()))
+                        .header("X-Tenant-ID", TENANT_A.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"verificationMethod\":\"IN_PERSON_ID_CHECK\",\"verificationNotesSummary\":\"synthetic test\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.linkStatus").value("ACTIVE"));
 
@@ -454,7 +477,7 @@ class M5PatientPortalBackendIntegrationTest {
         }
         assertThat(allowActions).contains(
                 "PATIENT_CREATE",
-                "ADMIN_PATIENT_USER_LINK",
+                "ADMIN_PATIENT_USER_LINK_VERIFIED",
                 "ADMIN_PATIENT_USER_REVOKE",
                 "PATIENT_CONSENT_GRANTED",
                 "PATIENT_CONSENT_WITHDRAWN"

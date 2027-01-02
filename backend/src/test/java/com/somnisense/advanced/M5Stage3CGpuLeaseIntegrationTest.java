@@ -410,8 +410,8 @@ class M5Stage3CGpuLeaseIntegrationTest {
             String finalStatus = "QUEUED";
             while (System.currentTimeMillis() < deadline) {
                 finalStatus = DbContextHolder.runWithContext(
-                        DbExecutionContext.authenticatedUser(isolatedTenant, ADMIN_USER_ID, "m5_3c_admin",
-                                Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3c_admin"),
+                        DbExecutionContext.authenticatedUser(isolatedTenant, ADMIN_USER_ID, "m5_3c_res",
+                                Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3c_res"),
                         () -> tx.execute(s -> jdbcTemplate.queryForObject(
                                 "SELECT job_status FROM public.prediction_runs WHERE run_id = ?", String.class, runId))
                 );
@@ -433,8 +433,8 @@ class M5Stage3CGpuLeaseIntegrationTest {
 
             assertThat(finalStatus).isEqualTo("COMPLETED");
             String committedOutputUri = DbContextHolder.runWithContext(
-                    DbExecutionContext.authenticatedUser(isolatedTenant, ADMIN_USER_ID, "m5_3c_admin",
-                            Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3c_admin"),
+                    DbExecutionContext.authenticatedUser(isolatedTenant, ADMIN_USER_ID, "m5_3c_res",
+                            Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3c_res"),
                     () -> tx.execute(s -> jdbcTemplate.queryForObject(
                             "SELECT output_npz_uri FROM public.prediction_runs WHERE run_id = ?", String.class, runId))
             );
@@ -518,8 +518,8 @@ class M5Stage3CGpuLeaseIntegrationTest {
             // 1. Read timeout is ambiguous mid-inference -> FAILED non-retryably (even with max_attempts=3)
             TransactionTemplate tx = new TransactionTemplate(txManager);
             String status = DbContextHolder.runWithContext(
-                    DbExecutionContext.authenticatedUser(tenant, ADMIN_USER_ID, "m5_3c_admin",
-                            Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3c_admin"),
+                    DbExecutionContext.authenticatedUser(tenant, ADMIN_USER_ID, "m5_3c_res",
+                            Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3c_res"),
                     () -> tx.execute(s -> jdbcTemplate.queryForObject(
                             "SELECT job_status || ':' || COALESCE(error_code, '') || ':' || attempt_count FROM public.prediction_runs WHERE run_id = ?",
                             String.class, runId))
@@ -631,8 +631,8 @@ class M5Stage3CGpuLeaseIntegrationTest {
 
             TransactionTemplate tx = new TransactionTemplate(txManager);
             String duringBusy = DbContextHolder.runWithContext(
-                    DbExecutionContext.authenticatedUser(tenant, ADMIN_USER_ID, "m5_3c_admin",
-                            Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3c_admin"),
+                    DbExecutionContext.authenticatedUser(tenant, ADMIN_USER_ID, "m5_3c_res",
+                            Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3c_res"),
                     () -> tx.execute(s -> jdbcTemplate.queryForObject(
                             "SELECT job_status || ':' || attempt_count || ':' || (worker_lease_token IS NULL) FROM public.prediction_runs WHERE run_id = ?",
                             String.class, runId))
@@ -647,8 +647,8 @@ class M5Stage3CGpuLeaseIntegrationTest {
             String finalState = "";
             while (System.currentTimeMillis() < deadline) {
                 finalState = DbContextHolder.runWithContext(
-                        DbExecutionContext.authenticatedUser(tenant, ADMIN_USER_ID, "m5_3c_admin",
-                                Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3c_admin"),
+                        DbExecutionContext.authenticatedUser(tenant, ADMIN_USER_ID, "m5_3c_res",
+                                Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3c_res"),
                         () -> tx.execute(s -> jdbcTemplate.queryForObject(
                                 "SELECT job_status || ':' || attempt_count FROM public.prediction_runs WHERE run_id = ?",
                                 String.class, runId))
@@ -693,8 +693,8 @@ class M5Stage3CGpuLeaseIntegrationTest {
 
         TransactionTemplate tx = new TransactionTemplate(txManager);
         String status = DbContextHolder.runWithContext(
-                DbExecutionContext.authenticatedUser(tenant, ADMIN_USER_ID, "m5_3c_admin",
-                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3c_admin"),
+                DbExecutionContext.authenticatedUser(tenant, ADMIN_USER_ID, "m5_3c_res",
+                        Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "m5_3c_res"),
                 () -> tx.execute(s -> jdbcTemplate.queryForObject(
                         "SELECT job_status FROM public.prediction_runs WHERE run_id = ?", String.class, runId))
         );

@@ -173,4 +173,64 @@ public final class DomainEnums {
     public enum RuntimeReadinessStatus {
         READY, MODEL_RUNTIME_NOT_PROVISIONED, RUNTIME_BUNDLE_UNVERIFIED, INFERENCE_SERVICE_DISABLED
     }
+
+    public enum IdpProvisioningStatus {
+        LINKED, INVITED, PENDING_VERIFICATION, DISABLED
+    }
+
+    public enum PatientVerificationMethod {
+        IN_PERSON_ID_CHECK,
+        INSTITUTIONAL_RECORD_MATCH,
+        SIGNED_REQUEST_FORM,
+        APPROVED_ADMIN_VERIFICATION,
+        LEGACY_UNRECORDED
+    }
+
+    public enum PatientSex {
+        FEMALE, MALE, INTERSEX, OTHER, UNKNOWN, NOT_RECORDED
+    }
+
+    public enum BloodGroup {
+        A_POS, A_NEG, B_POS, B_NEG, AB_POS, AB_NEG, O_POS, O_NEG, UNKNOWN, NOT_RECORDED
+    }
+
+    public enum PatientRecordStatus {
+        ACTIVE, INACTIVE, ARCHIVED
+    }
+
+    public enum TriStateHistory {
+        YES, NO, UNKNOWN, NOT_RECORDED
+    }
+
+    public enum SmokingHistory {
+        NEVER, FORMER, CURRENT, UNKNOWN, NOT_RECORDED
+    }
+
+    public enum AlcoholUseHistory {
+        NONE, OCCASIONAL, REGULAR, UNKNOWN, NOT_RECORDED
+    }
+
+    public enum MedicationStatus {
+        ACTIVE, STOPPED, UNKNOWN, NOT_RECORDED
+    }
+
+    public enum AllergySeverity {
+        MILD, MODERATE, SEVERE, UNKNOWN, NOT_RECORDED
+    }
+
+    public enum AllergyVerificationStatus {
+        CONFIRMED, SUSPECTED, NEGATED, UNKNOWN, NOT_RECORDED
+    }
+
+    public enum CredentialVerificationStatus {
+        UNVERIFIED, PENDING_REVIEW, VERIFIED, REJECTED, SUSPENDED
+    }
+
+    public enum CareAssignmentRole {
+        PRIMARY_DOCTOR, ASSIGNED_CLINICIAN, REVIEWER, CARE_TEAM
+    }
+
+    public enum CareAssignmentStatus {
+        ACTIVE, ENDED
+    }
 }

@@ -604,12 +604,17 @@ class P13IdentityRbacAndPatientDomainTest {
 
         com.somnisense.advanced.repository.SessionReviewerAssignmentRepository assignRepo =
                 mock(com.somnisense.advanced.repository.SessionReviewerAssignmentRepository.class);
-        RecordingSessionEntity session = new RecordingSessionEntity(
-                patient, "staff-1", DomainEnums.SyncContract.CONTRACT_A_RETROSPECTIVE, 1.0, 0.0, 60.0, tenantId);
-        ReflectionTestUtils.setField(session, "sessionId", UUID.randomUUID());
-        com.somnisense.advanced.domain.SessionReviewerAssignmentEntity assignment =
-                new com.somnisense.advanced.domain.SessionReviewerAssignmentEntity(session, "doc-1");
-        when(assignRepo.findAllWithSessionOrderByAssignedAtDesc()).thenReturn(List.of(assignment));
+        UUID sessionId = UUID.randomUUID();
+        UUID assignmentId = UUID.randomUUID();
+        java.time.Instant assignedAt = java.time.Instant.now();
+        com.somnisense.advanced.repository.SessionReviewerAssignmentRepository.AdminAssignmentProjection proj =
+                mock(com.somnisense.advanced.repository.SessionReviewerAssignmentRepository.AdminAssignmentProjection.class);
+        when(proj.getAssignmentId()).thenReturn(assignmentId);
+        when(proj.getSessionId()).thenReturn(sessionId);
+        when(proj.getOwnerSubject()).thenReturn("staff-1");
+        when(proj.getReviewerSubject()).thenReturn("doc-1");
+        when(proj.getAssignedAt()).thenReturn(assignedAt);
+        when(assignRepo.findAllForAdminOrderByAssignedAtDesc()).thenReturn(List.of(proj));
         PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
         when(tx.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         SessionService sessionService = new SessionService(
