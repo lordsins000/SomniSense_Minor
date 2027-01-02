@@ -21,6 +21,7 @@ import com.somnisense.advanced.repository.PatientUserLinkRepository;
 import com.somnisense.advanced.repository.ProfessionalProfileRepository;
 import com.somnisense.advanced.repository.TenantMembershipRepository;
 import com.somnisense.advanced.repository.TenantPatientLinkRepository;
+import com.somnisense.advanced.repository.TenantRepository;
 import com.somnisense.advanced.repository.UserRepository;
 import com.somnisense.advanced.security.DbContextHolder;
 import com.somnisense.advanced.web.ApiExceptions;
@@ -62,6 +63,12 @@ public class PatientDomainService {
     private final TenantMembershipRepository membershipRepository;
     private final TenantPatientLinkRepository tenantPatientLinkRepository;
     private final AuditService auditService;
+    private volatile TenantRepository tenantRepository;
+
+    @Autowired(required = false)
+    public void setTenantRepository(TenantRepository tenantRepository) {
+        this.tenantRepository = tenantRepository;
+    }
 
     public PatientDomainService(
             PatientRepository patientRepository,
@@ -509,6 +516,12 @@ public class PatientDomainService {
                 ? req.primaryTenantId()
                 : ((rawCtxTenant == null || rawCtxTenant.isBlank()) ? null : UUID.fromString(rawCtxTenant.trim()));
         boolean isSystemAdmin = DbContextHolder.getOrEmpty().hasRole("ROLE_system_admin");
+        if (primaryTenant != null && tenantRepository != null && isSystemAdmin && !tenantRepository.existsById(primaryTenant)) {
+            throw new ApiExceptions.ResourceNotFoundException(
+                    "TENANT_NOT_FOUND",
+                    "Supplied primary tenant does not exist."
+            );
+        }
         if (primaryTenant != null && membershipRepository != null && !isSystemAdmin) {
             boolean hasActiveMembership = membershipRepository.findAllByUser_UserIdOrderByCreatedAtAsc(userId).stream()
                     .anyMatch(m -> primaryTenant.equals(m.getTenant().getTenantId())
@@ -532,7 +545,18 @@ public class PatientDomainService {
                 req.registrationIdentifier(),
                 actor
         );
-        ProfessionalProfileEntity saved = professionalProfileRepository.saveAndFlush(entity);
+        ProfessionalProfileEntity saved;
+        try {
+            saved = professionalProfileRepository.saveAndFlush(entity);
+        } catch (DataIntegrityViolationException ex) {
+            if (isConstraintViolation(ex, "23503", "primary_tenant")) {
+                throw new ApiExceptions.ResourceNotFoundException(
+                        "TENANT_NOT_FOUND",
+                        "Supplied primary tenant does not exist."
+                );
+            }
+            throw ex;
+        }
         auditService.record(auth, "PROFESSIONAL_PROFILE_UPDATE", "user:" + userId, DomainEnums.AuditOutcome.ALLOW);
         return toProfessionalDto(saved);
     }

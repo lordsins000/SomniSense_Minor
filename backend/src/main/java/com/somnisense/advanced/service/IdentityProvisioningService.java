@@ -44,6 +44,12 @@ public class IdentityProvisioningService {
     private final String configuredIssuerUri;
     private final TransactionTemplate readTx;
     private final TransactionTemplate writeTx;
+    private volatile OperationalMetrics operationalMetrics;
+
+    @Autowired(required = false)
+    public void setOperationalMetrics(OperationalMetrics operationalMetrics) {
+        this.operationalMetrics = operationalMetrics;
+    }
 
     public IdentityProvisioningService(
             IdentityProviderAdminPort idpAdminPort,
@@ -112,16 +118,22 @@ public class IdentityProvisioningService {
         });
 
         // Phase 2: external IdP HTTP call strictly outside database transaction
-        IdentityProviderAdminPort.IdpUserResult idpUser = idpAdminPort.inviteUser(
-                new IdentityProviderAdminPort.InviteUserCommand(
-                        req.email(),
-                        req.firstName(),
-                        req.lastName(),
-                        req.tenantRole().name(),
-                        req.sendInvitationEmail(),
-                        List.of("VERIFY_EMAIL", "UPDATE_PASSWORD")
-                )
-        );
+        IdentityProviderAdminPort.IdpUserResult idpUser;
+        try {
+            idpUser = idpAdminPort.inviteUser(
+                    new IdentityProviderAdminPort.InviteUserCommand(
+                            req.email(),
+                            req.firstName(),
+                            req.lastName(),
+                            req.tenantRole().name(),
+                            req.sendInvitationEmail(),
+                            List.of("VERIFY_EMAIL", "UPDATE_PASSWORD")
+                    )
+            );
+        } catch (RuntimeException ex) {
+            recordFailureAuditSafe(actorAuth, "ADMIN_USER_INVITE", "tenant:" + req.tenantId(), "invite");
+            throw ex;
+        }
 
         // Phase 3: short write tx; compensate by disabling IdP account if DB persistence fails
         try {
@@ -178,7 +190,12 @@ public class IdentityProvisioningService {
             return found;
         });
 
-        idpAdminPort.triggerPasswordResetEmail(user.getOidcSubject());
+        try {
+            idpAdminPort.triggerPasswordResetEmail(user.getOidcSubject());
+        } catch (RuntimeException ex) {
+            recordFailureAuditSafe(actorAuth, "ADMIN_USER_PASSWORD_RESET", "user:" + userId, "password_reset");
+            throw ex;
+        }
         auditService.recordIndependent(actorAuth, "ADMIN_USER_PASSWORD_RESET", "user:" + userId, DomainEnums.AuditOutcome.ALLOW);
     }
 
@@ -191,7 +208,12 @@ public class IdentityProvisioningService {
             return found;
         });
 
-        idpAdminPort.triggerEmailVerification(user.getOidcSubject());
+        try {
+            idpAdminPort.triggerEmailVerification(user.getOidcSubject());
+        } catch (RuntimeException ex) {
+            recordFailureAuditSafe(actorAuth, "ADMIN_USER_VERIFY_EMAIL", "user:" + userId, "email_verification");
+            throw ex;
+        }
 
         inWriteTx(() -> {
             identityLifecycleService.requireActiveAdminActor(actorAuth);
@@ -243,6 +265,17 @@ public class IdentityProvisioningService {
                 saved.getCreatedAt(),
                 saved.getUpdatedAt()
         );
+    }
+
+    private void recordFailureAuditSafe(Authentication actorAuth, String action, String resource, String metricOp) {
+        if (operationalMetrics != null) {
+            operationalMetrics.authIdpFailure(metricOp);
+        }
+        try {
+            auditService.recordIndependent(actorAuth, action, resource, DomainEnums.AuditOutcome.DENY);
+        } catch (RuntimeException auditEx) {
+            log.warn("Failed to record DENY audit for {}: {}", action, auditEx.getClass().getSimpleName());
+        }
     }
 
     private void requireManagedIssuerAndNotSuspended(UserEntity user) {

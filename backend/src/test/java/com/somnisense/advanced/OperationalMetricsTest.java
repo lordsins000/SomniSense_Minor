@@ -69,7 +69,7 @@ class OperationalMetricsTest {
             } finally {
                 executor.shutdownNow();
             }
-            assertThat(registry.getMeters()).hasSize(4);
+            assertThat(registry.getMeters()).hasSize(8);
             assertThat(registry.getMeters().stream().flatMap(m -> m.getId().getTags().stream())
                     .map(tag -> tag.getKey()).toList()).doesNotContain("tenant", "session", "patient");
         } finally {
