@@ -1,0 +1,1439 @@
+// =============================================================================
+// SOMNISENSE ADVANCED — Canonical PostgreSQL 19.0 Schema (V1-V31) in DBML
+// =============================================================================
+// AUTHORITATIVE SOURCE: docs/architecture/database/SOMNISENSE_SCHEMA_V1_V31.sql
+// Source SQL SHA-256:   1c92038abdc719db40ed06687cd05d045ad0ccf167f1c2f2c393d11213a0b5cf
+// Counts (PG19 live):   38 tables | 500 columns | 38 PKs | 75 FKs | 16 UQs | 249 CHECKs | 131 indexes | 1 sequence | 48 functions | 30 triggers | 163 RLS policies
+//
+// POSTGRESQL-SPECIFIC FEATURES NOT FULLY REPRESENTED BY DBML:
+//   1. Row-Level Security (RLS): All 38/38 tables have ENABLE + FORCE ROW LEVEL SECURITY
+//      with 163 permissive/restrictive policies (somnisense_app is NOBYPASSRLS).
+//   2. Triggers (30) & PL/pgSQL/SQL Functions (48): including SECURITY DEFINER helpers,
+//      immutability guards, tenant/link sync triggers, and append-only audit triggers.
+//   3. Grants & Privileges: least-privilege SELECT/INSERT/UPDATE grants to somnisense_app
+//      and REVOKE ALL FROM PUBLIC.
+//   4. PostgreSQL ENUM types: 0 native CREATE TYPE enums exist; enum-like domains are
+//      enforced via TEXT/VARCHAR CHECK constraints (preserved verbatim in table notes).
+//   5. CHECK constraints (249), partial index WHERE predicates, DESC sort orders, and
+//      expression indexes are preserved verbatim in table/index notes.
+//   6. Sequence audit_logs_audit_id_seq (bigint, start 1, increment 1) backs audit_logs.audit_id.
+//   7. Extensions: pgcrypto (declared in SQL export).
+//
+// IMPORTANT: SOMNISENSE_SCHEMA_V1_V31.sql remains the sole authoritative DDL.
+//            Historical V1-V25 schema is NOT used here.
+//            NON_CLINICAL_RESEARCH_PROTOTYPE_ONLY.
+// =============================================================================
+
+Project somnisense_advanced {
+  database_type: 'PostgreSQL'
+  Note: '''
+    SOMNISENSE ADVANCED canonical post-M3 schema (V1-V31, PostgreSQL 19.0).
+    38 tables, 500 columns, 38 PKs, 75 FKs, 16 UQs, 249 CHECKs, 131 indexes.
+    38/38 tables enforce ENABLE + FORCE ROW LEVEL SECURITY (163 policies).
+    See SOMNISENSE_SCHEMA_V1_V31.sql for authoritative RLS, triggers, functions, and grants.
+  '''
+}
+
+Table asset_mapping_decisions {
+  decision_id uuid [pk, not null, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  session_id uuid [not null]
+  asset_version_id uuid [not null]
+  prior_stream_kind text [null]
+  assigned_stream_kind text [not null]
+  timestamp_column text [null]
+  measurement_column text [null]
+  timezone_override text [null]
+  decision_source text [not null]
+  rationale text [null]
+  decided_by_subject text [not null]
+  decided_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (asset_version_id, decided_at) [name: 'idx_amd_asset_version', note: 'PG DDL: CREATE INDEX idx_amd_asset_version ON public.asset_mapping_decisions USING btree (asset_version_id, decided_at DESC)']
+    (session_id, decided_at) [name: 'idx_amd_session', note: 'PG DDL: CREATE INDEX idx_amd_session ON public.asset_mapping_decisions USING btree (session_id, decided_at DESC)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (3 policies).
+    Triggers: trg_amd_reject_finalized_session; trg_asset_mapping_decisions_append_only.
+    CHECK constraints (7):
+      - asset_mapping_decisions_assigned_stream_kind_check: CHECK ((assigned_stream_kind = ANY (ARRAY['RAW_AUDIO_WAV'::text, 'SPO2_1HZ_CSV'::text, 'HR_1HZ_CSV'::text, 'ANNOTATIONS_JSON'::text])))
+      - asset_mapping_decisions_decided_by_subject_check: CHECK (((char_length(decided_by_subject) >= 1) AND (char_length(decided_by_subject) <= 255)))
+      - asset_mapping_decisions_decision_source_check: CHECK ((decision_source = ANY (ARRAY['AUTO_DETECTED'::text, 'USER_CONFIRMED'::text, 'USER_CORRECTED'::text])))
+      - asset_mapping_decisions_measurement_column_check: CHECK (((measurement_column IS NULL) OR (char_length(measurement_column) <= 128)))
+      - asset_mapping_decisions_rationale_check: CHECK (((rationale IS NULL) OR (char_length(rationale) <= 500)))
+      - asset_mapping_decisions_timestamp_column_check: CHECK (((timestamp_column IS NULL) OR (char_length(timestamp_column) <= 128)))
+      - asset_mapping_decisions_timezone_override_check: CHECK (((timezone_override IS NULL) OR (char_length(timezone_override) <= 64)))
+  '''
+}
+
+Table audit_logs {
+  audit_id bigint [pk, not null, increment, default: `nextval('audit_logs_audit_id_seq'::regclass)`]
+  actor_subject text [not null]
+  actor_role text [not null]
+  action_type text [not null]
+  target_resource text [not null]
+  request_id uuid [not null]
+  outcome text [not null]
+  occurred_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (actor_subject, action_type) [name: 'idx_audit_logs_actor_action']
+    occurred_at [name: 'idx_audit_logs_occurred', note: 'PG DDL: CREATE INDEX idx_audit_logs_occurred ON public.audit_logs USING btree (occurred_at DESC)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (2 policies).
+    Triggers: trg_audit_logs_immutable; trg_audit_logs_no_truncate.
+    CHECK constraints (1):
+      - audit_logs_outcome_check: CHECK ((outcome = ANY (ARRAY['ALLOW'::text, 'DENY'::text, 'ERROR'::text])))
+  '''
+}
+
+Table clinical_reports {
+  report_id uuid [pk, not null, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  session_id uuid [not null]
+  patient_id uuid [not null]
+  prediction_run_id uuid [null]
+  version_number integer [not null]
+  supersedes_report_id uuid [null]
+  report_status text [not null, default: 'DRAFT']
+  is_current_version boolean [not null, default: true]
+  version_lock integer [not null, default: 0]
+  model_tag text [null]
+  model_bundle_sha256 character(64) [null]
+  input_snapshot_sha256 character(64) [null]
+  asset_snapshot_json jsonb [not null, default: '[]']
+  ai_output_snapshot_json jsonb [null]
+  report_title text [not null]
+  clinical_indication text [null]
+  study_findings_notes text [null]
+  clinician_conclusion text [null]
+  recommendations text [null]
+  patient_facing_summary text [null]
+  ai_review_disposition text [null]
+  created_by_subject text [not null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_by_subject text [null]
+  approved_by_subject text [null]
+  approved_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  approval_attestation text [null]
+  rejected_by_subject text [null]
+  rejected_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  rejection_reason text [null]
+  released_by_subject text [null]
+  released_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  report_sha256 character(64) [null]
+  pdf_storage_uri text [null]
+  pdf_sha256 character(64) [null]
+  pdf_byte_size bigint [null]
+  patient_pdf_storage_uri text [null]
+  patient_pdf_sha256 character(64) [null]
+  patient_pdf_byte_size bigint [null]
+
+  indexes {
+    (session_id, report_id) [unique, name: 'clinical_reports_session_id_report_id_key']
+    (session_id, version_number) [unique, name: 'clinical_reports_session_id_version_number_key']
+    (tenant_id, patient_id, released_at) [name: 'idx_cr_patient_released', note: 'WHERE ((report_status = \'RELEASED\'::text) AND (released_at IS NOT NULL)) | PG DDL: CREATE INDEX idx_cr_patient_released ON public.clinical_reports USING btree (tenant_id, patient_id, released_at DESC) WHERE ((report_status = \'RELEASED\'::text) AND (released_at IS NOT NULL))']
+    (tenant_id, session_id, version_number) [name: 'idx_cr_tenant_session', note: 'PG DDL: CREATE INDEX idx_cr_tenant_session ON public.clinical_reports USING btree (tenant_id, session_id, version_number DESC)']
+    session_id [unique, name: 'uq_clinical_reports_session_current', note: 'WHERE (is_current_version = true)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (4 policies).
+    Triggers: trg_clinical_reports_immutable; trg_clinical_reports_initial_status.
+    CHECK constraints (30):
+      - chk_cr_approved_fields: CHECK (((report_status <> ALL (ARRAY['APPROVED'::text, 'RELEASED'::text])) OR ((approved_by_subject IS NOT NULL) AND (approved_at IS NOT NULL) AND (report_sha256 IS NOT NULL) AND (clinician_conclusion IS NOT NULL))))
+      - chk_cr_patient_pdf_bytes: CHECK (((patient_pdf_byte_size IS NULL) OR (patient_pdf_byte_size > 0)))
+      - chk_cr_patient_pdf_sha256: CHECK (((patient_pdf_sha256 IS NULL) OR (patient_pdf_sha256 ~ '^[a-f0-9]{64}$'::text)))
+      - chk_cr_patient_pdf_uri_len: CHECK (((patient_pdf_storage_uri IS NULL) OR (char_length(patient_pdf_storage_uri) <= 512)))
+      - chk_cr_rejected_fields: CHECK (((report_status <> 'REJECTED'::text) OR ((rejected_by_subject IS NOT NULL) AND (rejected_at IS NOT NULL) AND (rejection_reason IS NOT NULL))))
+      - chk_cr_released_fields: CHECK (((report_status <> 'RELEASED'::text) OR ((released_by_subject IS NOT NULL) AND (released_at IS NOT NULL) AND (approved_at IS NOT NULL))))
+      - clinical_reports_ai_review_disposition_check: CHECK (((ai_review_disposition IS NULL) OR (ai_review_disposition = ANY (ARRAY['NO_AI_RUN_AVAILABLE'::text, 'REVIEWED_AGREED'::text, 'REVIEWED_MODIFIED'::text, 'REVIEWED_OVERRIDDEN'::text, 'REVIEWED_INSUFFICIENT_QUALITY'::text]))))
+      - clinical_reports_approval_attestation_check: CHECK (((approval_attestation IS NULL) OR (char_length(approval_attestation) <= 1000)))
+      - clinical_reports_approved_by_subject_check: CHECK (((approved_by_subject IS NULL) OR (char_length(approved_by_subject) <= 255)))
+      - clinical_reports_clinical_indication_check: CHECK (((clinical_indication IS NULL) OR (char_length(clinical_indication) <= 2000)))
+      - clinical_reports_clinician_conclusion_check: CHECK (((clinician_conclusion IS NULL) OR (char_length(clinician_conclusion) <= 4000)))
+      - clinical_reports_created_by_subject_check: CHECK (((char_length(created_by_subject) >= 1) AND (char_length(created_by_subject) <= 255)))
+      - clinical_reports_input_snapshot_sha256_check: CHECK (((input_snapshot_sha256 IS NULL) OR (input_snapshot_sha256 ~ '^[a-f0-9]{64}$'::text)))
+      - clinical_reports_model_bundle_sha256_check: CHECK (((model_bundle_sha256 IS NULL) OR (model_bundle_sha256 ~ '^[a-f0-9]{64}$'::text)))
+      - clinical_reports_model_tag_check: CHECK (((model_tag IS NULL) OR (char_length(model_tag) <= 128)))
+      - clinical_reports_patient_facing_summary_check: CHECK (((patient_facing_summary IS NULL) OR (char_length(patient_facing_summary) <= 4000)))
+      - clinical_reports_pdf_byte_size_check: CHECK (((pdf_byte_size IS NULL) OR (pdf_byte_size > 0)))
+      - clinical_reports_pdf_sha256_check: CHECK (((pdf_sha256 IS NULL) OR (pdf_sha256 ~ '^[a-f0-9]{64}$'::text)))
+      - clinical_reports_pdf_storage_uri_check: CHECK (((pdf_storage_uri IS NULL) OR (char_length(pdf_storage_uri) <= 512)))
+      - clinical_reports_recommendations_check: CHECK (((recommendations IS NULL) OR (char_length(recommendations) <= 4000)))
+      - clinical_reports_rejected_by_subject_check: CHECK (((rejected_by_subject IS NULL) OR (char_length(rejected_by_subject) <= 255)))
+      - clinical_reports_rejection_reason_check: CHECK (((rejection_reason IS NULL) OR (char_length(rejection_reason) <= 2000)))
+      - clinical_reports_released_by_subject_check: CHECK (((released_by_subject IS NULL) OR (char_length(released_by_subject) <= 255)))
+      - clinical_reports_report_sha256_check: CHECK (((report_sha256 IS NULL) OR (report_sha256 ~ '^[a-f0-9]{64}$'::text)))
+      - clinical_reports_report_status_check: CHECK ((report_status = ANY (ARRAY['DRAFT'::text, 'UNDER_REVIEW'::text, 'APPROVED'::text, 'REJECTED'::text, 'RELEASED'::text])))
+      - clinical_reports_report_title_check: CHECK (((char_length(report_title) >= 1) AND (char_length(report_title) <= 200)))
+      - clinical_reports_study_findings_notes_check: CHECK (((study_findings_notes IS NULL) OR (char_length(study_findings_notes) <= 8000)))
+      - clinical_reports_updated_by_subject_check: CHECK (((updated_by_subject IS NULL) OR (char_length(updated_by_subject) <= 255)))
+      - clinical_reports_version_lock_check: CHECK ((version_lock >= 0))
+      - clinical_reports_version_number_check: CHECK ((version_number >= 1))
+  '''
+}
+
+Table clinical_review_events {
+  event_id uuid [pk, not null, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  session_id uuid [not null]
+  report_id uuid [null]
+  event_type text [not null]
+  from_status text [null]
+  to_status text [null]
+  clinical_note text [null]
+  actor_subject text [not null]
+  actor_role text [not null]
+  request_id uuid [not null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (tenant_id, session_id, created_at) [name: 'idx_cre_tenant_session_time', note: 'PG DDL: CREATE INDEX idx_cre_tenant_session_time ON public.clinical_review_events USING btree (tenant_id, session_id, created_at DESC)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (3 policies).
+    Triggers: trg_clinical_review_events_append_only.
+    CHECK constraints (6):
+      - clinical_review_events_actor_role_check: CHECK (((char_length(actor_role) >= 1) AND (char_length(actor_role) <= 64)))
+      - clinical_review_events_actor_subject_check: CHECK (((char_length(actor_subject) >= 1) AND (char_length(actor_subject) <= 255)))
+      - clinical_review_events_clinical_note_check: CHECK (((clinical_note IS NULL) OR (char_length(clinical_note) <= 4000)))
+      - clinical_review_events_event_type_check: CHECK ((event_type = ANY (ARRAY['SUBMITTED_FOR_REVIEW'::text, 'REVIEW_STARTED'::text, 'CLINICAL_NOTE'::text, 'RETURNED_FOR_CORRECTION'::text, 'RESUBMITTED'::text, 'APPROVED'::text, 'REJECTED'::text, 'CANCELLED'::text, 'REPORT_VERSION_CREATED'::text, 'REPORT_RELEASED'::text, 'REVISION_REQUESTED'::text])))
+      - clinical_review_events_from_status_check: CHECK (((from_status IS NULL) OR (char_length(from_status) <= 64)))
+      - clinical_review_events_to_status_check: CHECK (((to_status IS NULL) OR (char_length(to_status) <= 64)))
+  '''
+}
+
+Table inference_resource_leases {
+  resource_key text [pk, not null]
+  owner_id text [null]
+  lease_token uuid [null]
+  fencing_generation bigint [not null, default: 0]
+  acquired_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  heartbeat_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  expires_at timestamptz [null, note: 'PG type: timestamp with time zone']
+
+  Note: '''
+    RLS: enabled=True, forced=True (2 policies).
+    Triggers: trg_inference_resource_leases_monotonicity.
+    CHECK constraints (3):
+      - chk_inference_resource_lease_state: CHECK ((((owner_id IS NULL) AND (lease_token IS NULL) AND (acquired_at IS NULL) AND (heartbeat_at IS NULL) AND (expires_at IS NULL)) OR ((owner_id IS NOT NULL) AND (length(btrim(owner_id)) > 0) AND (lease_token IS NOT NULL) AND (acquired_at IS NOT NULL) AND (heartbeat_at IS NOT NULL) AND (expires_at IS NOT NULL) AND (expires_at >= acquired_at) AND (heartbeat_at >= acquired_at))))
+      - inference_resource_leases_fencing_generation_check: CHECK ((fencing_generation >= 0))
+      - inference_resource_leases_resource_key_check: CHECK ((resource_key = 'primary_cuda_gpu'::text))
+  '''
+}
+
+Table model_versions {
+  model_version_id uuid [pk, not null, default: `gen_random_uuid()`]
+  model_tag text [unique, not null]
+  architecture text [not null]
+  calibration_kind text [not null]
+  bundle_sha256 character(64) [not null]
+  calibrator_sha256 character(64) [null]
+  manifest_uri text [not null]
+  active_for_research boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  Note: '''
+    RLS: enabled=True, forced=True (1 policies).
+    CHECK constraints (4):
+      - chk_model_versions_logical_manifest_key_only: CHECK (((manifest_uri !~ '^(/|[A-Za-z]:|\\\\|file:|https?:|s3:)'::text) AND (manifest_uri !~ '\.\.'::text)))
+      - model_versions_bundle_sha256_check: CHECK ((bundle_sha256 ~ '^[a-f0-9]{64}$'::text))
+      - model_versions_calibration_kind_check: CHECK ((calibration_kind = ANY (ARRAY['none'::text, 'temperature_only'::text, 'platt'::text, 'isotonic'::text, 'cubic_logit'::text])))
+      - model_versions_calibrator_sha256_check: CHECK (((calibrator_sha256 IS NULL) OR (calibrator_sha256 ~ '^[a-f0-9]{64}$'::text)))
+  '''
+}
+
+Table notification_delivery_attempts {
+  attempt_id uuid [pk, not null]
+  notification_id uuid [not null]
+  tenant_id uuid [not null]
+  channel text [not null]
+  delivery_status text [not null]
+  provider text [null]
+  provider_message_ref text [null]
+  error_code text [null]
+  idempotency_key text [null]
+  attempted_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (tenant_id, notification_id, attempted_at) [name: 'idx_notif_delivery_tenant_notif', note: 'PG DDL: CREATE INDEX idx_notif_delivery_tenant_notif ON public.notification_delivery_attempts USING btree (tenant_id, notification_id, attempted_at DESC)']
+    (tenant_id, channel, idempotency_key) [unique, name: 'uq_notif_delivery_tenant_channel_idem', note: 'WHERE (idempotency_key IS NOT NULL)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (6 policies).
+    Triggers: trg_notification_delivery_immutable.
+    CHECK constraints (6):
+      - notification_delivery_attempts_channel_check: CHECK ((channel = ANY (ARRAY['IN_APP'::text, 'EMAIL'::text])))
+      - notification_delivery_attempts_delivery_status_check: CHECK ((delivery_status = ANY (ARRAY['QUEUED'::text, 'SENT'::text, 'SKIPPED_UNCONFIGURED'::text, 'FAILED'::text, 'BOUNCED'::text])))
+      - notification_delivery_attempts_error_code_check: CHECK (((error_code IS NULL) OR (char_length(error_code) <= 80)))
+      - notification_delivery_attempts_idempotency_key_check: CHECK (((idempotency_key IS NULL) OR ((btrim(idempotency_key) <> ''::text) AND (char_length(idempotency_key) <= 160))))
+      - notification_delivery_attempts_provider_check: CHECK (((provider IS NULL) OR (char_length(provider) <= 64)))
+      - notification_delivery_attempts_provider_message_ref_check: CHECK (((provider_message_ref IS NULL) OR (char_length(provider_message_ref) <= 255)))
+  '''
+}
+
+Table notification_outbox {
+  outbox_id uuid [pk, not null]
+  tenant_id uuid [not null]
+  notification_id uuid [not null]
+  channel text [not null]
+  template_code text [not null]
+  recipient_user_id uuid [null]
+  recipient_address text [null]
+  idempotency_key text [null]
+  status text [not null]
+  attempt_count integer [not null, default: 0]
+  max_attempts integer [not null, default: 5]
+  next_attempt_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  lease_token uuid [null]
+  lease_expires_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  last_error_code text [null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  completed_at timestamptz [null, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (status, next_attempt_at) [name: 'idx_notification_outbox_claimable', note: 'WHERE (status = ANY (ARRAY[\'PENDING\'::text, \'RETRY_WAIT\'::text]))']
+    lease_expires_at [name: 'idx_notification_outbox_expired_claimed', note: 'WHERE (status = \'CLAIMED\'::text)']
+    (tenant_id, status, created_at) [name: 'idx_notification_outbox_tenant_status', note: 'PG DDL: CREATE INDEX idx_notification_outbox_tenant_status ON public.notification_outbox USING btree (tenant_id, status, created_at DESC)']
+    (tenant_id, channel, idempotency_key) [unique, name: 'uq_notification_outbox_tenant_channel_idem', note: 'WHERE (idempotency_key IS NOT NULL)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (6 policies).
+    Triggers: trg_notification_outbox_immutable.
+    CHECK constraints (8):
+      - notification_outbox_attempt_count_check: CHECK ((attempt_count >= 0))
+      - notification_outbox_channel_check: CHECK ((channel = 'EMAIL'::text))
+      - notification_outbox_idempotency_key_check: CHECK (((idempotency_key IS NULL) OR ((btrim(idempotency_key) <> ''::text) AND (char_length(idempotency_key) <= 160))))
+      - notification_outbox_last_error_code_check: CHECK (((last_error_code IS NULL) OR (char_length(last_error_code) <= 80)))
+      - notification_outbox_max_attempts_check: CHECK (((max_attempts >= 1) AND (max_attempts <= 20)))
+      - notification_outbox_recipient_address_check: CHECK (((recipient_address IS NULL) OR ((btrim(recipient_address) <> ''::text) AND (char_length(recipient_address) <= 320))))
+      - notification_outbox_status_check: CHECK ((status = ANY (ARRAY['PENDING'::text, 'CLAIMED'::text, 'SENT'::text, 'SKIPPED_UNCONFIGURED'::text, 'RETRY_WAIT'::text, 'DEAD_LETTER'::text])))
+      - notification_outbox_template_code_check: CHECK ((template_code = 'GENERIC_WORKFLOW_UPDATE'::text))
+  '''
+}
+
+Table oauth2_authorized_client {
+  client_registration_id "character varying(100)" [not null]
+  principal_name "character varying(512)" [not null]
+  access_token_type "character varying(100)" [not null]
+  access_token_value bytea [not null]
+  access_token_issued_at timestamptz [not null, note: 'PG type: timestamp with time zone']
+  access_token_expires_at timestamptz [not null, note: 'PG type: timestamp with time zone']
+  access_token_scopes "character varying(1000)" [null, default: `NULL::character varying`]
+  refresh_token_value bytea [null]
+  refresh_token_issued_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (client_registration_id, principal_name) [pk, name: 'oauth2_authorized_client_pk']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (4 policies).
+  '''
+}
+
+Table oidc_provider_sessions {
+  client_session_id "character varying(255)" [pk, not null]
+  oidc_issuer "character varying(512)" [not null]
+  oidc_subject "character varying(255)" [not null]
+  oidc_session_id "character varying(255)" [null]
+  oidc_audiences_json text [not null]
+  principal_name "character varying(512)" [not null]
+  authorities_json text [not null]
+  id_token_value text [not null]
+  id_token_issued_at timestamptz [not null, note: 'PG type: timestamp with time zone']
+  id_token_expires_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  id_token_claims_json text [not null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  expires_at timestamptz [null, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    expires_at [name: 'idx_oidc_provider_sessions_expires_at']
+    (oidc_issuer, oidc_session_id) [name: 'idx_oidc_provider_sessions_iss_sid']
+    (oidc_issuer, oidc_subject) [name: 'idx_oidc_provider_sessions_iss_sub']
+    principal_name [name: 'idx_oidc_provider_sessions_principal']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (4 policies).
+  '''
+}
+
+Table patient_allergies {
+  allergy_id uuid [pk, not null]
+  patient_id uuid [not null]
+  tenant_id uuid [not null]
+  substance text [not null]
+  reaction text [null]
+  severity text [not null, default: 'NOT_RECORDED']
+  verification_status text [not null, default: 'UNKNOWN']
+  source text [null]
+  notes text [null]
+  recorded_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  recorded_by_subject text [not null]
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_by_subject text [not null]
+
+  indexes {
+    (tenant_id, patient_id, recorded_at) [name: 'idx_patient_allergies_tenant_patient', note: 'PG DDL: CREATE INDEX idx_patient_allergies_tenant_patient ON public.patient_allergies USING btree (tenant_id, patient_id, recorded_at DESC)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (6 policies).
+    CHECK constraints (6):
+      - patient_allergies_notes_check: CHECK (((notes IS NULL) OR (char_length(notes) <= 1000)))
+      - patient_allergies_reaction_check: CHECK (((reaction IS NULL) OR (char_length(reaction) <= 300)))
+      - patient_allergies_severity_check: CHECK ((severity = ANY (ARRAY['MILD'::text, 'MODERATE'::text, 'SEVERE'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_allergies_source_check: CHECK (((source IS NULL) OR (char_length(source) <= 120)))
+      - patient_allergies_substance_check: CHECK (((btrim(substance) <> ''::text) AND (char_length(substance) <= 200)))
+      - patient_allergies_verification_status_check: CHECK ((verification_status = ANY (ARRAY['CONFIRMED'::text, 'SUSPECTED'::text, 'NEGATED'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+  '''
+}
+
+Table patient_care_assignments {
+  assignment_id uuid [pk, not null]
+  tenant_id uuid [not null]
+  patient_id uuid [not null]
+  clinician_user_id uuid [not null]
+  assignment_role text [not null]
+  assignment_status text [not null, default: 'ACTIVE']
+  assigned_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  assigned_by_subject text [not null]
+  ended_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  ended_by_subject text [null]
+  reason text [null]
+  end_reason text [null]
+
+  indexes {
+    (tenant_id, clinician_user_id, assignment_status) [name: 'idx_patient_care_tenant_clinician']
+    (tenant_id, patient_id, assigned_at) [name: 'idx_patient_care_tenant_patient', note: 'PG DDL: CREATE INDEX idx_patient_care_tenant_patient ON public.patient_care_assignments USING btree (tenant_id, patient_id, assigned_at DESC)']
+    (tenant_id, patient_id, clinician_user_id, assignment_role) [unique, name: 'uq_patient_care_active_assignment', note: 'WHERE (assignment_status = \'ACTIVE\'::text)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (7 policies).
+    CHECK constraints (5):
+      - chk_patient_care_end_reason_len: CHECK (((end_reason IS NULL) OR (char_length(end_reason) <= 500)))
+      - chk_patient_care_ended_at: CHECK ((((assignment_status = 'ACTIVE'::text) AND (ended_at IS NULL)) OR ((assignment_status = 'ENDED'::text) AND (ended_at IS NOT NULL))))
+      - patient_care_assignments_assignment_role_check: CHECK ((assignment_role = ANY (ARRAY['PRIMARY_DOCTOR'::text, 'ASSIGNED_CLINICIAN'::text, 'REVIEWER'::text, 'CARE_TEAM'::text])))
+      - patient_care_assignments_assignment_status_check: CHECK ((assignment_status = ANY (ARRAY['ACTIVE'::text, 'ENDED'::text])))
+      - patient_care_assignments_reason_check: CHECK (((reason IS NULL) OR (char_length(reason) <= 500)))
+  '''
+}
+
+Table patient_clinical_context {
+  patient_id uuid [pk, not null]
+  tenant_id uuid [not null]
+  existing_conditions text [null]
+  previous_diagnoses text [null]
+  previous_surgeries text [null]
+  cardiovascular_history text [not null, default: 'NOT_RECORDED']
+  respiratory_history text [not null, default: 'NOT_RECORDED']
+  diabetes_history text [not null, default: 'NOT_RECORDED']
+  family_history text [null]
+  smoking_history text [not null, default: 'NOT_RECORDED']
+  alcohol_use_history text [not null, default: 'NOT_RECORDED']
+  reason_for_study text [null]
+  main_sleep_complaints text [null]
+  snoring_history text [not null, default: 'NOT_RECORDED']
+  breathing_interruptions text [not null, default: 'NOT_RECORDED']
+  daytime_sleepiness text [not null, default: 'NOT_RECORDED']
+  previous_osa_diagnosis text [not null, default: 'NOT_RECORDED']
+  previous_sleep_studies text [not null, default: 'NOT_RECORDED']
+  typical_sleep_duration_minutes integer [null]
+  usual_sleep_schedule text [null]
+  cpap_bipap_use text [not null, default: 'NOT_RECORDED']
+  sleep_medication_notes text [null]
+  referring_clinician_notes text [null]
+  clinician_notes text [null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  created_by_subject text [not null]
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_by_subject text [not null]
+
+  Note: '''
+    RLS: enabled=True, forced=True (6 policies).
+    CHECK constraints (22):
+      - patient_clinical_context_alcohol_use_history_check: CHECK ((alcohol_use_history = ANY (ARRAY['NONE'::text, 'OCCASIONAL'::text, 'REGULAR'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_breathing_interruptions_check: CHECK ((breathing_interruptions = ANY (ARRAY['YES'::text, 'NO'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_cardiovascular_history_check: CHECK ((cardiovascular_history = ANY (ARRAY['YES'::text, 'NO'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_clinician_notes_check: CHECK (((clinician_notes IS NULL) OR (char_length(clinician_notes) <= 4000)))
+      - patient_clinical_context_cpap_bipap_use_check: CHECK ((cpap_bipap_use = ANY (ARRAY['YES'::text, 'NO'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_daytime_sleepiness_check: CHECK ((daytime_sleepiness = ANY (ARRAY['YES'::text, 'NO'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_diabetes_history_check: CHECK ((diabetes_history = ANY (ARRAY['YES'::text, 'NO'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_existing_conditions_check: CHECK (((existing_conditions IS NULL) OR (char_length(existing_conditions) <= 2000)))
+      - patient_clinical_context_family_history_check: CHECK (((family_history IS NULL) OR (char_length(family_history) <= 2000)))
+      - patient_clinical_context_main_sleep_complaints_check: CHECK (((main_sleep_complaints IS NULL) OR (char_length(main_sleep_complaints) <= 2000)))
+      - patient_clinical_context_previous_diagnoses_check: CHECK (((previous_diagnoses IS NULL) OR (char_length(previous_diagnoses) <= 2000)))
+      - patient_clinical_context_previous_osa_diagnosis_check: CHECK ((previous_osa_diagnosis = ANY (ARRAY['YES'::text, 'NO'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_previous_sleep_studies_check: CHECK ((previous_sleep_studies = ANY (ARRAY['YES'::text, 'NO'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_previous_surgeries_check: CHECK (((previous_surgeries IS NULL) OR (char_length(previous_surgeries) <= 2000)))
+      - patient_clinical_context_reason_for_study_check: CHECK (((reason_for_study IS NULL) OR (char_length(reason_for_study) <= 1000)))
+      - patient_clinical_context_referring_clinician_notes_check: CHECK (((referring_clinician_notes IS NULL) OR (char_length(referring_clinician_notes) <= 2000)))
+      - patient_clinical_context_respiratory_history_check: CHECK ((respiratory_history = ANY (ARRAY['YES'::text, 'NO'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_sleep_medication_notes_check: CHECK (((sleep_medication_notes IS NULL) OR (char_length(sleep_medication_notes) <= 1000)))
+      - patient_clinical_context_smoking_history_check: CHECK ((smoking_history = ANY (ARRAY['NEVER'::text, 'FORMER'::text, 'CURRENT'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_snoring_history_check: CHECK ((snoring_history = ANY (ARRAY['YES'::text, 'NO'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+      - patient_clinical_context_typical_sleep_duration_minutes_check: CHECK (((typical_sleep_duration_minutes IS NULL) OR ((typical_sleep_duration_minutes >= 0) AND (typical_sleep_duration_minutes <= 1440))))
+      - patient_clinical_context_usual_sleep_schedule_check: CHECK (((usual_sleep_schedule IS NULL) OR (char_length(usual_sleep_schedule) <= 300)))
+  '''
+}
+
+Table patient_consent_events {
+  consent_event_id uuid [pk, not null, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  patient_id uuid [not null]
+  user_id uuid [not null]
+  consent_scope text [not null]
+  event_type text [not null]
+  policy_version text [not null]
+  actor_subject text [not null]
+  request_id uuid [null]
+  occurred_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (tenant_id, patient_id, user_id, consent_scope, occurred_at, consent_event_id) [name: 'idx_patient_consent_events_lookup', note: 'PG DDL: CREATE INDEX idx_patient_consent_events_lookup ON public.patient_consent_events USING btree (tenant_id, patient_id, user_id, consent_scope, occurred_at DESC, consent_event_id DESC)']
+    (user_id, occurred_at) [name: 'idx_patient_consent_events_user', note: 'PG DDL: CREATE INDEX idx_patient_consent_events_user ON public.patient_consent_events USING btree (user_id, occurred_at DESC)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (4 policies).
+    Triggers: trg_patient_consent_events_immutable; trg_patient_consent_events_invariants; trg_patient_consent_events_no_truncate.
+    CHECK constraints (4):
+      - patient_consent_events_actor_subject_check: CHECK ((length(btrim(actor_subject)) > 0))
+      - patient_consent_events_consent_scope_check: CHECK ((consent_scope = 'PORTAL_SUMMARY_READ'::text))
+      - patient_consent_events_event_type_check: CHECK ((event_type = ANY (ARRAY['GRANTED'::text, 'WITHDRAWN'::text])))
+      - patient_consent_events_policy_version_check: CHECK ((length(btrim(policy_version)) > 0))
+  '''
+}
+
+Table patient_contacts {
+  patient_id uuid [pk, not null]
+  tenant_id uuid [not null]
+  primary_phone text [null]
+  secondary_phone text [null]
+  email text [null]
+  address_line text [null]
+  city text [null]
+  state_region text [null]
+  postal_code text [null]
+  country text [null]
+  emergency_contact_name text [null]
+  emergency_contact_relationship text [null]
+  emergency_contact_phone text [null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  created_by_subject text [not null]
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_by_subject text [not null]
+
+  indexes {
+    (tenant_id, `lower(email)`) [name: 'idx_patient_contacts_tenant_email', note: 'WHERE ((email IS NOT NULL) AND (btrim(email) <> \'\'::text)) | PG DDL: CREATE INDEX idx_patient_contacts_tenant_email ON public.patient_contacts USING btree (tenant_id, lower(email)) WHERE ((email IS NOT NULL) AND (btrim(email) <> \'\'::text))']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (6 policies).
+    CHECK constraints (11):
+      - patient_contacts_address_line_check: CHECK (((address_line IS NULL) OR (char_length(address_line) <= 255)))
+      - patient_contacts_city_check: CHECK (((city IS NULL) OR (char_length(city) <= 100)))
+      - patient_contacts_country_check: CHECK (((country IS NULL) OR (char_length(country) <= 100)))
+      - patient_contacts_email_check: CHECK (((email IS NULL) OR (char_length(email) <= 254)))
+      - patient_contacts_emergency_contact_name_check: CHECK (((emergency_contact_name IS NULL) OR (char_length(emergency_contact_name) <= 160)))
+      - patient_contacts_emergency_contact_phone_check: CHECK (((emergency_contact_phone IS NULL) OR (char_length(emergency_contact_phone) <= 40)))
+      - patient_contacts_emergency_contact_relationship_check: CHECK (((emergency_contact_relationship IS NULL) OR (char_length(emergency_contact_relationship) <= 80)))
+      - patient_contacts_postal_code_check: CHECK (((postal_code IS NULL) OR (char_length(postal_code) <= 32)))
+      - patient_contacts_primary_phone_check: CHECK (((primary_phone IS NULL) OR (char_length(primary_phone) <= 40)))
+      - patient_contacts_secondary_phone_check: CHECK (((secondary_phone IS NULL) OR (char_length(secondary_phone) <= 40)))
+      - patient_contacts_state_region_check: CHECK (((state_region IS NULL) OR (char_length(state_region) <= 100)))
+  '''
+}
+
+Table patient_medications {
+  medication_id uuid [pk, not null]
+  patient_id uuid [not null]
+  tenant_id uuid [not null]
+  medication_name text [not null]
+  dosage text [null]
+  frequency text [null]
+  status text [not null, default: 'UNKNOWN']
+  source text [null]
+  notes text [null]
+  recorded_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  recorded_by_subject text [not null]
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_by_subject text [not null]
+
+  indexes {
+    (tenant_id, patient_id, recorded_at) [name: 'idx_patient_medications_tenant_patient', note: 'PG DDL: CREATE INDEX idx_patient_medications_tenant_patient ON public.patient_medications USING btree (tenant_id, patient_id, recorded_at DESC)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (6 policies).
+    CHECK constraints (6):
+      - patient_medications_dosage_check: CHECK (((dosage IS NULL) OR (char_length(dosage) <= 100)))
+      - patient_medications_frequency_check: CHECK (((frequency IS NULL) OR (char_length(frequency) <= 100)))
+      - patient_medications_medication_name_check: CHECK (((btrim(medication_name) <> ''::text) AND (char_length(medication_name) <= 200)))
+      - patient_medications_notes_check: CHECK (((notes IS NULL) OR (char_length(notes) <= 1000)))
+      - patient_medications_source_check: CHECK (((source IS NULL) OR (char_length(source) <= 120)))
+      - patient_medications_status_check: CHECK ((status = ANY (ARRAY['ACTIVE'::text, 'STOPPED'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+  '''
+}
+
+Table patient_profiles {
+  patient_id uuid [pk, not null]
+  tenant_id uuid [not null]
+  hospital_mrn text [null]
+  first_name text [not null]
+  middle_name text [null]
+  last_name text [not null]
+  date_of_birth date [null]
+  sex text [not null, default: 'NOT_RECORDED']
+  gender text [null]
+  blood_group text [null]
+  preferred_language text [null]
+  profile_photo_object_key text [null]
+  record_status text [not null, default: 'ACTIVE']
+  merged_into_patient_id uuid [null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  created_by_subject text [not null]
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_by_subject text [not null]
+  merge_reason text [null]
+
+  indexes {
+    (tenant_id, `lower(last_name)`, `lower(first_name)`, date_of_birth) [name: 'idx_patient_profiles_tenant_name_dob', note: 'PG DDL: CREATE INDEX idx_patient_profiles_tenant_name_dob ON public.patient_profiles USING btree (tenant_id, lower(last_name), lower(first_name), date_of_birth)']
+    (tenant_id, record_status) [name: 'idx_patient_profiles_tenant_status']
+    (tenant_id, `lower(btrim(hospital_mrn))`) [unique, name: 'uq_patient_profiles_tenant_mrn', note: 'WHERE ((hospital_mrn IS NOT NULL) AND (btrim(hospital_mrn) <> \'\'::text)) | PG DDL: CREATE UNIQUE INDEX uq_patient_profiles_tenant_mrn ON public.patient_profiles USING btree (tenant_id, lower(btrim(hospital_mrn))) WHERE ((hospital_mrn IS NOT NULL) AND (btrim(hospital_mrn) <> \'\'::text))']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (6 policies).
+    Triggers: trg_patient_profiles_merge_guard.
+    CHECK constraints (12):
+      - chk_patient_profiles_merge_reason_len: CHECK (((merge_reason IS NULL) OR (char_length(merge_reason) <= 500)))
+      - chk_patient_profiles_merged_is_archived: CHECK (((merged_into_patient_id IS NULL) OR (record_status = 'ARCHIVED'::text)))
+      - chk_patient_profiles_no_self_merge: CHECK (((merged_into_patient_id IS NULL) OR (merged_into_patient_id <> patient_id)))
+      - patient_profiles_blood_group_check: CHECK (((blood_group IS NULL) OR (blood_group = ANY (ARRAY['A_POS'::text, 'A_NEG'::text, 'B_POS'::text, 'B_NEG'::text, 'AB_POS'::text, 'AB_NEG'::text, 'O_POS'::text, 'O_NEG'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text]))))
+      - patient_profiles_first_name_check: CHECK (((btrim(first_name) <> ''::text) AND (char_length(first_name) <= 120)))
+      - patient_profiles_gender_check: CHECK (((gender IS NULL) OR (char_length(gender) <= 64)))
+      - patient_profiles_last_name_check: CHECK (((btrim(last_name) <> ''::text) AND (char_length(last_name) <= 120)))
+      - patient_profiles_middle_name_check: CHECK (((middle_name IS NULL) OR (char_length(middle_name) <= 120)))
+      - patient_profiles_preferred_language_check: CHECK (((preferred_language IS NULL) OR (char_length(preferred_language) <= 32)))
+      - patient_profiles_profile_photo_object_key_check: CHECK (((profile_photo_object_key IS NULL) OR (char_length(profile_photo_object_key) <= 512)))
+      - patient_profiles_record_status_check: CHECK ((record_status = ANY (ARRAY['ACTIVE'::text, 'INACTIVE'::text, 'ARCHIVED'::text])))
+      - patient_profiles_sex_check: CHECK ((sex = ANY (ARRAY['FEMALE'::text, 'MALE'::text, 'INTERSEX'::text, 'OTHER'::text, 'UNKNOWN'::text, 'NOT_RECORDED'::text])))
+  '''
+}
+
+Table patient_user_links {
+  link_id uuid [pk, not null, default: `gen_random_uuid()`]
+  patient_id uuid [not null]
+  user_id uuid [not null]
+  link_status text [not null, default: 'ACTIVE']
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  verified_by_user_id uuid [null]
+  verified_by_subject text [null]
+  verification_method text [null]
+  verified_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  verification_notes_summary text [null]
+
+  indexes {
+    (patient_id, user_id) [unique, name: 'patient_user_links_patient_id_user_id_key']
+    (user_id, link_status) [name: 'idx_patient_user_links_user']
+    patient_id [unique, name: 'uq_patient_user_links_one_active_per_patient', note: 'WHERE (link_status = \'ACTIVE\'::text)']
+    user_id [unique, name: 'uq_patient_user_links_one_active_per_user', note: 'WHERE (link_status = \'ACTIVE\'::text)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (3 policies).
+    Triggers: trg_patient_user_links_non_synthetic; trg_z_patient_user_links_require_verification.
+    CHECK constraints (3):
+      - chk_patient_user_links_verification_method: CHECK (((verification_method IS NULL) OR (verification_method = ANY (ARRAY['IN_PERSON_ID_CHECK'::text, 'INSTITUTIONAL_RECORD_MATCH'::text, 'SIGNED_REQUEST_FORM'::text, 'APPROVED_ADMIN_VERIFICATION'::text, 'LEGACY_UNRECORDED'::text]))))
+      - chk_patient_user_links_verification_notes_len: CHECK (((verification_notes_summary IS NULL) OR (char_length(verification_notes_summary) <= 500)))
+      - patient_user_links_link_status_check: CHECK ((link_status = ANY (ARRAY['ACTIVE'::text, 'REVOKED'::text])))
+  '''
+}
+
+Table patients {
+  patient_id uuid [pk, not null, default: `gen_random_uuid()`]
+  patient_pseudonym text [not null]
+  cohort_origin text [not null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  tenant_id uuid [null]
+  display_label text [null]
+  external_mrn text [null]
+  notes_summary text [null]
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_by_subject text [null]
+
+  indexes {
+    tenant_id [name: 'idx_patients_tenant']
+    (tenant_id, created_at) [name: 'idx_patients_tenant_created_at', note: 'PG DDL: CREATE INDEX idx_patients_tenant_created_at ON public.patients USING btree (tenant_id, created_at DESC)']
+    patient_pseudonym [unique, name: 'uq_patients_null_tenant_pseudonym', note: 'WHERE (tenant_id IS NULL)']
+    (tenant_id, external_mrn) [unique, name: 'uq_patients_tenant_external_mrn', note: 'WHERE ((tenant_id IS NOT NULL) AND (external_mrn IS NOT NULL))']
+    (tenant_id, patient_pseudonym) [unique, name: 'uq_patients_tenant_pseudonym', note: 'WHERE (tenant_id IS NOT NULL)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (7 policies).
+    Triggers: trg_patients_sync_tenant_link.
+    CHECK constraints (7):
+      - chk_patients_cohort_origin: CHECK ((cohort_origin = ANY (ARRAY['APSAA_V2'::text, 'SCIENCEDB_19070'::text, 'MESA'::text, 'UCDDB'::text, 'OSASUD'::text, 'SYNTHETIC_SIM'::text])))
+      - chk_patients_display_label_len: CHECK (((display_label IS NULL) OR (char_length(display_label) <= 160)))
+      - chk_patients_external_mrn_len: CHECK (((external_mrn IS NULL) OR (char_length(external_mrn) <= 64)))
+      - chk_patients_notes_summary_len: CHECK (((notes_summary IS NULL) OR (char_length(notes_summary) <= 1000)))
+      - chk_patients_synthetic_pseudonym_binding: CHECK (((cohort_origin = 'SYNTHETIC_SIM'::text) = (patient_pseudonym ~ '^ADV_SIM_[0-9]{4,}$'::text)))
+      - chk_patients_updated_by_subject_len: CHECK (((updated_by_subject IS NULL) OR (char_length(updated_by_subject) <= 255)))
+      - patients_patient_pseudonym_check: CHECK ((patient_pseudonym ~ '^ADV_[A-Z]+_[0-9]{4,}$'::text))
+  '''
+}
+
+Table platform_roles {
+  platform_role_id uuid [pk, not null, default: `gen_random_uuid()`]
+  user_id uuid [not null]
+  role_name text [not null]
+  granted_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (user_id, role_name) [unique, name: 'platform_roles_user_id_role_name_key']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (4 policies).
+    CHECK constraints (1):
+      - platform_roles_role_name_check: CHECK ((role_name = 'system_admin'::text))
+  '''
+}
+
+Table predicted_event_intervals {
+  interval_id uuid [pk, not null, default: `gen_random_uuid()`]
+  run_id uuid [not null]
+  onset_rel_s "double precision" [not null]
+  offset_rel_s "double precision" [not null]
+  peak_prob real [not null]
+  mean_prob real [not null]
+  used_audio_branch boolean [not null]
+
+  indexes {
+    (run_id, onset_rel_s) [name: 'idx_predicted_events_run_onset']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (2 policies).
+    Triggers: trg_predicted_event_intervals_worker_fencing.
+    CHECK constraints (4):
+      - predicted_event_intervals_check: CHECK ((offset_rel_s > onset_rel_s))
+      - predicted_event_intervals_mean_prob_check: CHECK (((mean_prob >= (0.0)::double precision) AND (mean_prob <= (1.0)::double precision)))
+      - predicted_event_intervals_onset_rel_s_check: CHECK ((onset_rel_s >= (0.0)::double precision))
+      - predicted_event_intervals_peak_prob_check: CHECK (((peak_prob >= (0.0)::double precision) AND (peak_prob <= (1.0)::double precision)))
+  '''
+}
+
+Table prediction_run_asset_inputs {
+  input_id uuid [pk, not null, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  session_id uuid [not null]
+  run_id uuid [not null]
+  stream_kind text [not null]
+  asset_source text [not null]
+  asset_version_id uuid [null]
+  legacy_stream_asset_id uuid [null]
+  version_number integer [null]
+  storage_uri text [not null]
+  sha256_hex character(64) [not null]
+  byte_size bigint [not null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  timestamp_column text [null]
+  measurement_column text [null]
+  timezone_override text [null]
+
+  indexes {
+    (run_id, stream_kind) [unique, name: 'prediction_run_asset_inputs_run_id_stream_kind_key']
+    asset_version_id [name: 'idx_prai_asset_version_id', note: 'WHERE (asset_version_id IS NOT NULL)']
+    run_id [name: 'idx_prai_run_id']
+    session_id [name: 'idx_prai_session_id']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (3 policies).
+    Triggers: trg_prediction_run_asset_inputs_immutable.
+    CHECK constraints (10):
+      - chk_prai_measurement_col_len: CHECK (((measurement_column IS NULL) OR ((btrim(measurement_column) <> ''::text) AND (char_length(measurement_column) <= 255))))
+      - chk_prai_source_binding: CHECK ((((asset_source = 'STUDY_ASSET_VERSIONS'::text) AND (asset_version_id IS NOT NULL) AND (legacy_stream_asset_id IS NULL)) OR ((asset_source = 'LEGACY_STREAM_ASSETS'::text) AND (legacy_stream_asset_id IS NOT NULL) AND (asset_version_id IS NULL))))
+      - chk_prai_timestamp_col_len: CHECK (((timestamp_column IS NULL) OR ((btrim(timestamp_column) <> ''::text) AND (char_length(timestamp_column) <= 255))))
+      - chk_prai_timezone_override_len: CHECK (((timezone_override IS NULL) OR ((btrim(timezone_override) <> ''::text) AND (char_length(timezone_override) <= 64))))
+      - prediction_run_asset_inputs_asset_source_check: CHECK ((asset_source = ANY (ARRAY['STUDY_ASSET_VERSIONS'::text, 'LEGACY_STREAM_ASSETS'::text])))
+      - prediction_run_asset_inputs_byte_size_check: CHECK ((byte_size > 0))
+      - prediction_run_asset_inputs_sha256_hex_check: CHECK ((sha256_hex ~ '^[a-f0-9]{64}$'::text))
+      - prediction_run_asset_inputs_storage_uri_check: CHECK (((char_length(storage_uri) >= 1) AND (char_length(storage_uri) <= 512)))
+      - prediction_run_asset_inputs_stream_kind_check: CHECK ((stream_kind = ANY (ARRAY['RAW_AUDIO_WAV'::text, 'SPO2_1HZ_CSV'::text, 'HR_1HZ_CSV'::text, 'ANNOTATIONS_JSON'::text])))
+      - prediction_run_asset_inputs_version_number_check: CHECK (((version_number IS NULL) OR (version_number >= 1)))
+  '''
+}
+
+Table prediction_runs {
+  run_id uuid [pk, not null, default: `gen_random_uuid()`]
+  session_id uuid [not null]
+  model_version_id uuid [not null]
+  job_status text [not null]
+  calibration_status text [not null]
+  sync_contract_used text [not null]
+  operating_regime text [not null]
+  qc_rule_profile text [not null, default: 'R6_Composite_Hardened6B']
+  apply_quality_safety_rules boolean [not null, default: true]
+  calibrator_sha256 character(64) [null]
+  hysteresis_config jsonb [not null]
+  hard_quality_masked_reasons jsonb [not null, default: '[]']
+  output_npz_uri text [null]
+  output_npz_sha256 character(64) [null]
+  abstain_pct real [null]
+  audio_active_pct real [null]
+  spo2_active_pct real [null]
+  mean_gate_phys real [null]
+  mean_gate_audio real [null]
+  max_gate_audio_observed real [null]
+  event_rate_per_valid_hour real [null]
+  error_code text [null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  completed_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  quality_assessment_id uuid [null]
+  worker_id text [null]
+  worker_lease_token uuid [null]
+  claimed_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  lease_expires_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  heartbeat_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  attempt_count integer [not null, default: 0]
+  max_attempts integer [not null, default: 1]
+  fencing_generation bigint [null]
+  next_attempt_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  asset_source text [null]
+  input_contract_version text [null]
+  input_snapshot_sha256 character(64) [null]
+  model_bundle_sha256 character(64) [null]
+  model_manifest_uri text [null]
+  preprocessing_digest character(64) [null]
+  runtime_version text [null]
+  idempotency_key text [null]
+  started_at timestamptz [null, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    lease_expires_at [name: 'idx_prediction_runs_active_lease_expiry', note: 'WHERE ((job_status = ANY (ARRAY[\'QUEUED\'::text, \'LOADING_CHECKPOINTS\'::text, \'EXTRACTING_FEATURES\'::text, \'INFERRING\'::text, \'CALIBRATING\'::text, \'POSTPROCESSING\'::text])) AND (lease_expires_at IS NOT NULL))']
+    quality_assessment_id [name: 'idx_prediction_runs_qc_id', note: 'WHERE (quality_assessment_id IS NOT NULL)']
+    (created_at, run_id) [name: 'idx_prediction_runs_queued_created', note: 'WHERE (job_status = \'QUEUED\'::text)']
+    (`COALESCE(next_attempt_at, created_at)`, created_at, run_id) [name: 'idx_prediction_runs_queued_retry_eligibility', note: 'WHERE (job_status = \'QUEUED\'::text) | PG DDL: CREATE INDEX idx_prediction_runs_queued_retry_eligibility ON public.prediction_runs USING btree (COALESCE(next_attempt_at, created_at), created_at, run_id) WHERE (job_status = \'QUEUED\'::text)']
+    (session_id, created_at) [name: 'idx_prediction_runs_session_created', note: 'PG DDL: CREATE INDEX idx_prediction_runs_session_created ON public.prediction_runs USING btree (session_id, created_at DESC)']
+    (worker_id, worker_lease_token, fencing_generation) [name: 'idx_prediction_runs_worker_ownership', note: 'WHERE (worker_lease_token IS NOT NULL)']
+    (session_id, idempotency_key) [unique, name: 'uq_prediction_runs_session_idem', note: 'WHERE (idempotency_key IS NOT NULL)']
+    (session_id, run_id) [unique, name: 'uq_prediction_runs_session_run']
+    session_id [unique, name: 'uq_prediction_runs_single_active_per_session', note: 'WHERE (job_status = ANY (ARRAY[\'QUEUED\'::text, \'LOADING_CHECKPOINTS\'::text, \'EXTRACTING_FEATURES\'::text, \'INFERRING\'::text, \'CALIBRATING\'::text, \'POSTPROCESSING\'::text]))']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (5 policies).
+    Triggers: trg_prediction_runs_lineage_immutability; trg_prediction_runs_worker_fencing.
+    CHECK constraints (23):
+      - chk_pr_asset_source: CHECK (((asset_source IS NULL) OR (asset_source = ANY (ARRAY['STUDY_ASSET_VERSIONS'::text, 'LEGACY_STREAM_ASSETS'::text]))))
+      - chk_pr_idempotency_key_len: CHECK (((idempotency_key IS NULL) OR (char_length(idempotency_key) <= 128)))
+      - chk_pr_input_contract_len: CHECK (((input_contract_version IS NULL) OR (char_length(input_contract_version) <= 64)))
+      - chk_pr_input_snapshot_sha256: CHECK (((input_snapshot_sha256 IS NULL) OR (input_snapshot_sha256 ~ '^[a-f0-9]{64}$'::text)))
+      - chk_pr_model_bundle_sha256: CHECK (((model_bundle_sha256 IS NULL) OR (model_bundle_sha256 ~ '^[a-f0-9]{64}$'::text)))
+      - chk_pr_model_manifest_len: CHECK (((model_manifest_uri IS NULL) OR (char_length(model_manifest_uri) <= 512)))
+      - chk_pr_preprocessing_digest: CHECK (((preprocessing_digest IS NULL) OR (preprocessing_digest ~ '^[a-f0-9]{64}$'::text)))
+      - chk_pr_runtime_version_len: CHECK (((runtime_version IS NULL) OR (char_length(runtime_version) <= 64)))
+      - chk_prediction_runs_attempt_counts: CHECK (((attempt_count >= 0) AND (max_attempts >= 1) AND (attempt_count <= max_attempts)))
+      - chk_prediction_runs_fencing_generation: CHECK (((fencing_generation IS NULL) OR (fencing_generation >= 0)))
+      - chk_prediction_runs_lease_window: CHECK ((((worker_id IS NULL) AND (worker_lease_token IS NULL) AND (claimed_at IS NULL) AND (lease_expires_at IS NULL) AND (heartbeat_at IS NULL)) OR ((worker_id IS NOT NULL) AND (length(btrim(worker_id)) > 0) AND (worker_lease_token IS NOT NULL) AND (claimed_at IS NOT NULL) AND (lease_expires_at IS NOT NULL) AND (lease_expires_at >= claimed_at) AND ((heartbeat_at IS NULL) OR (heartbeat_at >= claimed_at)))))
+      - chk_prediction_runs_logical_npz_key_only: CHECK (((output_npz_uri IS NULL) OR ((output_npz_uri !~ '^(/|[A-Za-z]:|\\\\|file:|https?:|s3:)'::text) AND (output_npz_uri !~ '\.\.'::text))))
+      - chk_prediction_runs_retry_eligibility: CHECK (((next_attempt_at IS NULL) OR ((job_status = 'QUEUED'::text) AND (worker_lease_token IS NULL))))
+      - prediction_runs_abstain_pct_check: CHECK (((abstain_pct >= (0.0)::double precision) AND (abstain_pct <= (100.0)::double precision)))
+      - prediction_runs_audio_active_pct_check: CHECK (((audio_active_pct >= (0.0)::double precision) AND (audio_active_pct <= (100.0)::double precision)))
+      - prediction_runs_calibration_status_check: CHECK ((calibration_status = ANY (ARRAY['CALIBRATED_TRAIN_ONLY'::text, 'UNCALIBRATED_RAW'::text])))
+      - prediction_runs_calibrator_sha256_check: CHECK (((calibrator_sha256 IS NULL) OR (calibrator_sha256 ~ '^[a-f0-9]{64}$'::text)))
+      - prediction_runs_event_rate_per_valid_hour_check: CHECK ((event_rate_per_valid_hour >= (0.0)::double precision))
+      - prediction_runs_job_status_check: CHECK ((job_status = ANY (ARRAY['QUEUED'::text, 'LOADING_CHECKPOINTS'::text, 'EXTRACTING_FEATURES'::text, 'INFERRING'::text, 'CALIBRATING'::text, 'POSTPROCESSING'::text, 'COMPLETED'::text, 'ABSTAINED_FULL'::text, 'FAILED'::text])))
+      - prediction_runs_operating_regime_check: CHECK ((operating_regime = ANY (ARRAY['MAXF1'::text, 'FA_LE_10'::text, 'FA_LE_5'::text, 'FA_LE_5_CONSERVATIVE'::text])))
+      - prediction_runs_output_npz_sha256_check: CHECK (((output_npz_sha256 IS NULL) OR (output_npz_sha256 ~ '^[a-f0-9]{64}$'::text)))
+      - prediction_runs_spo2_active_pct_check: CHECK (((spo2_active_pct >= (0.0)::double precision) AND (spo2_active_pct <= (100.0)::double precision)))
+      - prediction_runs_sync_contract_used_check: CHECK ((sync_contract_used = ANY (ARRAY['CONTRACT_A_RETROSPECTIVE'::text, 'CONTRACT_B_STREAMING'::text, 'UNSYNCHRONIZED'::text])))
+  '''
+}
+
+Table professional_profiles {
+  user_id uuid [pk, not null]
+  primary_tenant_id uuid [null]
+  display_name text [not null]
+  designation text [null]
+  department text [null]
+  specialty text [null]
+  registration_identifier text [null]
+  credential_verification_status text [not null, default: 'UNVERIFIED']
+  credential_verified_by_subject text [null]
+  credential_verified_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  credential_verification_notes text [null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  created_by_subject text [not null]
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_by_subject text [not null]
+
+  indexes {
+    primary_tenant_id [name: 'idx_professional_profiles_tenant']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (3 policies).
+    Triggers: trg_professional_profiles_credential_guard.
+    CHECK constraints (7):
+      - professional_profiles_credential_verification_notes_check: CHECK (((credential_verification_notes IS NULL) OR (char_length(credential_verification_notes) <= 500)))
+      - professional_profiles_credential_verification_status_check: CHECK ((credential_verification_status = ANY (ARRAY['UNVERIFIED'::text, 'PENDING_REVIEW'::text, 'VERIFIED'::text, 'REJECTED'::text, 'SUSPENDED'::text])))
+      - professional_profiles_department_check: CHECK (((department IS NULL) OR (char_length(department) <= 120)))
+      - professional_profiles_designation_check: CHECK (((designation IS NULL) OR (char_length(designation) <= 120)))
+      - professional_profiles_display_name_check: CHECK (((btrim(display_name) <> ''::text) AND (char_length(display_name) <= 160)))
+      - professional_profiles_registration_identifier_check: CHECK (((registration_identifier IS NULL) OR (char_length(registration_identifier) <= 100)))
+      - professional_profiles_specialty_check: CHECK (((specialty IS NULL) OR (char_length(specialty) <= 120)))
+  '''
+}
+
+Table recording_sessions {
+  session_id uuid [pk, not null, default: `gen_random_uuid()`]
+  patient_id uuid [not null]
+  owner_subject text [not null]
+  lifecycle_status text [not null]
+  sync_contract text [not null]
+  sync_slope "double precision" [null]
+  sync_intercept_s "double precision" [null]
+  duration_seconds "double precision" [not null]
+  purge_due_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  purged_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  ingested_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  finalized_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  tenant_id uuid [null]
+  study_title text [null]
+  study_type text [not null, default: 'OVERNIGHT_PSG']
+  recording_started_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  recording_ended_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  recording_timezone text [null]
+  device_metadata_json jsonb [not null, default: '{}']
+  study_notes text [null]
+  clinical_workflow_status text [not null, default: 'DRAFT']
+  idempotency_key text [null]
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_by_subject text [null]
+  workflow_version integer [not null, default: 0]
+  clinical_review_submitted_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  clinical_review_submitted_by text [null]
+  clinical_assigned_doctor_subject text [null]
+  clinical_status_updated_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  clinical_status_updated_by text [null]
+
+  indexes {
+    (session_id, patient_id) [unique, name: 'uq_recording_sessions_session_patient']
+    finalized_at [name: 'idx_recording_sessions_finalized_at', note: 'WHERE (finalized_at IS NOT NULL)']
+    (owner_subject, lifecycle_status) [name: 'idx_recording_sessions_owner_status']
+    patient_id [name: 'idx_recording_sessions_patient']
+    purge_due_at [name: 'idx_recording_sessions_purge_due', note: 'WHERE (purged_at IS NULL)']
+    tenant_id [name: 'idx_recording_sessions_tenant']
+    (tenant_id, clinical_workflow_status, clinical_status_updated_at) [name: 'idx_rs_clinical_workflow_status', note: 'PG DDL: CREATE INDEX idx_rs_clinical_workflow_status ON public.recording_sessions USING btree (tenant_id, clinical_workflow_status, clinical_status_updated_at DESC)']
+    (tenant_id, owner_subject, idempotency_key) [unique, name: 'uq_recording_sessions_tenant_owner_idem', note: 'WHERE ((tenant_id IS NOT NULL) AND (idempotency_key IS NOT NULL))']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (8 policies).
+    Triggers: trg_recording_sessions_immutable_finalized; trg_recording_sessions_sync_tenant_map; trg_recording_sessions_worker_column_guards; trg_rs_clinician_column_guards.
+    CHECK constraints (18):
+      - chk_recording_sessions_finalized_after_ingested: CHECK (((finalized_at IS NULL) OR (finalized_at >= ingested_at)))
+      - chk_recording_sessions_purge_after_ingest: CHECK (((purged_at IS NULL) OR (purged_at >= ingested_at)))
+      - chk_rs_clin_doctor_len: CHECK (((clinical_assigned_doctor_subject IS NULL) OR (char_length(clinical_assigned_doctor_subject) <= 255)))
+      - chk_rs_clin_submitted_by_len: CHECK (((clinical_review_submitted_by IS NULL) OR (char_length(clinical_review_submitted_by) <= 255)))
+      - chk_rs_clin_updated_by_len: CHECK (((clinical_status_updated_by IS NULL) OR (char_length(clinical_status_updated_by) <= 255)))
+      - chk_rs_clinical_workflow_status: CHECK ((clinical_workflow_status = ANY (ARRAY['DRAFT'::text, 'UPLOADED'::text, 'SUBMITTED_FOR_PROCESSING'::text, 'AWAITING_DOCTOR_REVIEW'::text, 'UNDER_REVIEW'::text, 'IN_REVIEW'::text, 'RETURNED_FOR_CORRECTION'::text, 'RESUBMITTED'::text, 'APPROVED'::text, 'REJECTED'::text, 'CANCELLED'::text, 'RELEASED'::text])))
+      - chk_rs_idempotency_key_len: CHECK (((idempotency_key IS NULL) OR (char_length(idempotency_key) <= 128)))
+      - chk_rs_recording_range: CHECK (((recording_ended_at IS NULL) OR (recording_started_at IS NULL) OR (recording_ended_at >= recording_started_at)))
+      - chk_rs_recording_tz_len: CHECK (((recording_timezone IS NULL) OR (char_length(recording_timezone) <= 64)))
+      - chk_rs_study_notes_len: CHECK (((study_notes IS NULL) OR (char_length(study_notes) <= 2000)))
+      - chk_rs_study_title_len: CHECK (((study_title IS NULL) OR (char_length(study_title) <= 160)))
+      - chk_rs_study_type: CHECK ((study_type = ANY (ARRAY['OVERNIGHT_PSG'::text, 'HOME_SLEEP_TEST'::text, 'RESPIRATORY_AUDIO_SCREEN'::text, 'RESEARCH_PROTOCOL'::text])))
+      - chk_rs_updated_by_len: CHECK (((updated_by_subject IS NULL) OR (char_length(updated_by_subject) <= 255)))
+      - chk_rs_workflow_version_nonneg: CHECK ((workflow_version >= 0))
+      - recording_sessions_duration_seconds_check: CHECK ((duration_seconds >= (0.0)::double precision))
+      - recording_sessions_lifecycle_status_check: CHECK ((lifecycle_status = ANY (ARRAY['CREATED'::text, 'UPLOADING'::text, 'STREAM_VALIDATED'::text, 'SYNC_AUDITED'::text, 'READY'::text, 'FAILED'::text, 'ARCHIVED'::text])))
+      - recording_sessions_sync_contract_check: CHECK ((sync_contract = ANY (ARRAY['CONTRACT_A_RETROSPECTIVE'::text, 'CONTRACT_B_STREAMING'::text, 'UNSYNCHRONIZED'::text])))
+      - recording_sessions_sync_slope_check: CHECK (((sync_slope IS NULL) OR (sync_slope > (0.0)::double precision)))
+  '''
+}
+
+Table session_owner_user_map {
+  session_id uuid [pk, not null]
+  owner_user_id uuid [not null]
+  mapped_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    owner_user_id [name: 'idx_session_owner_user_map_owner']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (2 policies).
+  '''
+}
+
+Table session_reviewer_assignments {
+  assignment_id uuid [pk, not null, default: `gen_random_uuid()`]
+  session_id uuid [not null]
+  reviewer_subject text [not null]
+  assigned_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (session_id, reviewer_subject) [unique, name: 'session_reviewer_assignments_session_id_reviewer_subject_key']
+    reviewer_subject [name: 'idx_session_reviewer_subject']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (5 policies).
+  '''
+}
+
+Table session_tenant_map {
+  session_id uuid [pk, not null]
+  tenant_id uuid [not null]
+  mapped_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    tenant_id [name: 'idx_session_tenant_map_tenant']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (2 policies).
+  '''
+}
+
+Table signal_quality_assessments {
+  qc_id uuid [pk, not null, default: `gen_random_uuid()`]
+  session_id uuid [not null]
+  qc_schema_version text [not null]
+  valid_audio_pct real [not null]
+  valid_spo2_pct real [not null]
+  clipped_masked_pct real [not null]
+  feature_quantiles jsonb [not null]
+  assessed_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (session_id, qc_id) [unique, name: 'uq_signal_quality_assessments_session_qc']
+    (session_id, assessed_at) [name: 'idx_signal_qc_session_assessed', note: 'PG DDL: CREATE INDEX idx_signal_qc_session_assessed ON public.signal_quality_assessments USING btree (session_id, assessed_at DESC)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (2 policies).
+    CHECK constraints (3):
+      - signal_quality_assessments_clipped_masked_pct_check: CHECK (((clipped_masked_pct >= (0.0)::double precision) AND (clipped_masked_pct <= (100.0)::double precision)))
+      - signal_quality_assessments_valid_audio_pct_check: CHECK (((valid_audio_pct >= (0.0)::double precision) AND (valid_audio_pct <= (100.0)::double precision)))
+      - signal_quality_assessments_valid_spo2_pct_check: CHECK (((valid_spo2_pct >= (0.0)::double precision) AND (valid_spo2_pct <= (100.0)::double precision)))
+  '''
+}
+
+Table spring_session {
+  primary_id character(36) [pk, not null]
+  session_id character(36) [not null]
+  creation_time bigint [not null]
+  last_access_time bigint [not null]
+  max_inactive_interval integer [not null]
+  expiry_time bigint [not null]
+  principal_name "character varying(512)" [null]
+
+  indexes {
+    session_id [unique, name: 'spring_session_ix1']
+    expiry_time [name: 'spring_session_ix2']
+    principal_name [name: 'spring_session_ix3']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (4 policies).
+  '''
+}
+
+Table spring_session_attributes {
+  session_primary_id character(36) [not null]
+  attribute_name "character varying(200)" [not null]
+  attribute_bytes bytea [not null]
+
+  indexes {
+    (session_primary_id, attribute_name) [pk, name: 'spring_session_attributes_pk']
+    session_primary_id [name: 'spring_session_attributes_ix1']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (4 policies).
+  '''
+}
+
+Table stream_assets {
+  asset_id uuid [pk, not null, default: `gen_random_uuid()`]
+  session_id uuid [not null]
+  stream_kind text [not null]
+  storage_uri text [not null]
+  sha256_hex character(64) [not null]
+  byte_size bigint [not null]
+  sample_rate_hz integer [not null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (session_id, stream_kind) [unique, name: 'stream_assets_session_id_stream_kind_key']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (2 policies).
+    Triggers: trg_stream_assets_reject_finalized_session.
+    CHECK constraints (5):
+      - chk_stream_assets_logical_key_only: CHECK (((storage_uri !~ '^(/|[A-Za-z]:|\\\\|file:|https?:|s3:)'::text) AND (storage_uri !~ '\.\.'::text)))
+      - stream_assets_byte_size_check: CHECK ((byte_size > 0))
+      - stream_assets_sample_rate_hz_check: CHECK ((sample_rate_hz > 0))
+      - stream_assets_sha256_hex_check: CHECK ((sha256_hex ~ '^[a-f0-9]{64}$'::text))
+      - stream_assets_stream_kind_check: CHECK ((stream_kind = ANY (ARRAY['RAW_AUDIO_WAV'::text, 'SPO2_1HZ_CSV'::text, 'HR_1HZ_CSV'::text, 'ANNOTATIONS_JSON'::text])))
+  '''
+}
+
+Table study_asset_versions {
+  asset_version_id uuid [pk, not null, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  session_id uuid [not null]
+  stream_kind text [null]
+  logical_channel_key text [not null]
+  version_number integer [not null]
+  asset_role text [not null, default: 'ORIGINAL']
+  source_asset_version_id uuid [null]
+  supersedes_version_id uuid [null]
+  transformation_provenance_json jsonb [not null, default: '{}']
+  original_filename text [not null]
+  storage_uri text [not null]
+  sha256_hex character(64) [not null]
+  byte_size bigint [not null]
+  detected_format text [not null]
+  detection_confidence text [not null]
+  detection_evidence_json jsonb [not null, default: '{}']
+  mapping_status text [not null]
+  sample_rate_hz integer [null]
+  duration_seconds "double precision" [null]
+  audio_channels integer [null]
+  recording_coverage_start_s "double precision" [null]
+  recording_coverage_end_s "double precision" [null]
+  clock_timezone text [null]
+  clock_uncertainty_note text [null]
+  validation_status text [not null]
+  validation_findings_json jsonb [not null, default: '[]']
+  upload_idempotency_key text [null]
+  uploaded_by_subject text [not null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  is_current boolean [not null, default: true]
+
+  indexes {
+    (session_id, logical_channel_key, version_number) [unique, name: 'study_asset_versions_session_id_logical_channel_key_version_key']
+    (session_id, is_current, created_at) [name: 'idx_sav_session_current', note: 'PG DDL: CREATE INDEX idx_sav_session_current ON public.study_asset_versions USING btree (session_id, is_current, created_at DESC)']
+    (tenant_id, session_id) [name: 'idx_sav_tenant_session']
+    (session_id, asset_version_id) [unique, name: 'uq_sav_session_asset_version']
+    (session_id, logical_channel_key) [unique, name: 'uq_sav_session_channel_current', note: 'WHERE (is_current = true)']
+    (session_id, upload_idempotency_key) [unique, name: 'uq_sav_session_upload_idem', note: 'WHERE (upload_idempotency_key IS NOT NULL)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (4 policies).
+    Triggers: trg_sav_reject_finalized_session; trg_study_asset_versions_immutable.
+    CHECK constraints (21):
+      - chk_sav_coverage_range: CHECK (((recording_coverage_end_s IS NULL) OR (recording_coverage_start_s IS NULL) OR (recording_coverage_end_s >= recording_coverage_start_s)))
+      - chk_sav_derived_requires_source: CHECK (((asset_role <> 'DERIVED'::text) OR (source_asset_version_id IS NOT NULL)))
+      - study_asset_versions_asset_role_check: CHECK ((asset_role = ANY (ARRAY['ORIGINAL'::text, 'DERIVED'::text])))
+      - study_asset_versions_audio_channels_check: CHECK (((audio_channels IS NULL) OR (audio_channels > 0)))
+      - study_asset_versions_byte_size_check: CHECK ((byte_size > 0))
+      - study_asset_versions_clock_timezone_check: CHECK (((clock_timezone IS NULL) OR (char_length(clock_timezone) <= 64)))
+      - study_asset_versions_clock_uncertainty_note_check: CHECK (((clock_uncertainty_note IS NULL) OR (char_length(clock_uncertainty_note) <= 500)))
+      - study_asset_versions_detected_format_check: CHECK ((detected_format = ANY (ARRAY['WAV_PCM16'::text, 'WAV_OTHER'::text, 'CSV'::text, 'JSON'::text, 'UNKNOWN'::text])))
+      - study_asset_versions_detection_confidence_check: CHECK ((detection_confidence = ANY (ARRAY['HIGH'::text, 'MEDIUM'::text, 'LOW'::text, 'AMBIGUOUS'::text, 'MANUAL'::text, 'UNSUPPORTED'::text])))
+      - study_asset_versions_duration_seconds_check: CHECK (((duration_seconds IS NULL) OR (duration_seconds >= (0.0)::double precision)))
+      - study_asset_versions_logical_channel_key_check: CHECK (((char_length(logical_channel_key) >= 1) AND (char_length(logical_channel_key) <= 128)))
+      - study_asset_versions_mapping_status_check: CHECK ((mapping_status = ANY (ARRAY['AUTO_MAPPED'::text, 'NEEDS_MAPPING'::text, 'USER_CONFIRMED'::text, 'REJECTED'::text, 'UNSUPPORTED'::text])))
+      - study_asset_versions_original_filename_check: CHECK (((char_length(original_filename) >= 1) AND (char_length(original_filename) <= 255)))
+      - study_asset_versions_sample_rate_hz_check: CHECK (((sample_rate_hz IS NULL) OR (sample_rate_hz > 0)))
+      - study_asset_versions_sha256_hex_check: CHECK ((sha256_hex ~ '^[a-f0-9]{64}$'::text))
+      - study_asset_versions_storage_uri_check: CHECK (((char_length(storage_uri) >= 1) AND (char_length(storage_uri) <= 512)))
+      - study_asset_versions_stream_kind_check: CHECK (((stream_kind IS NULL) OR (stream_kind = ANY (ARRAY['RAW_AUDIO_WAV'::text, 'SPO2_1HZ_CSV'::text, 'HR_1HZ_CSV'::text, 'ANNOTATIONS_JSON'::text]))))
+      - study_asset_versions_upload_idempotency_key_check: CHECK (((upload_idempotency_key IS NULL) OR (char_length(upload_idempotency_key) <= 128)))
+      - study_asset_versions_uploaded_by_subject_check: CHECK (((char_length(uploaded_by_subject) >= 1) AND (char_length(uploaded_by_subject) <= 255)))
+      - study_asset_versions_validation_status_check: CHECK ((validation_status = ANY (ARRAY['PASS'::text, 'WARNING'::text, 'ERROR'::text, 'UNKNOWN'::text])))
+      - study_asset_versions_version_number_check: CHECK ((version_number >= 1))
+  '''
+}
+
+Table tenant_memberships {
+  membership_id uuid [pk, not null, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  user_id uuid [not null]
+  tenant_role text [not null]
+  membership_status text [not null, default: 'ACTIVE']
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    (tenant_id, user_id, tenant_role) [unique, name: 'tenant_memberships_tenant_id_user_id_tenant_role_key']
+    (tenant_id, tenant_role, membership_status) [name: 'idx_tenant_memberships_tenant_role']
+    (user_id, membership_status) [name: 'idx_tenant_memberships_user_status']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (7 policies).
+    CHECK constraints (2):
+      - tenant_memberships_membership_status_check: CHECK ((membership_status = ANY (ARRAY['ACTIVE'::text, 'SUSPENDED'::text])))
+      - tenant_memberships_tenant_role_check: CHECK ((tenant_role = ANY (ARRAY['researcher_analyst'::text, 'clinician_reviewer'::text, 'ml_operator'::text, 'patient'::text])))
+  '''
+}
+
+Table tenant_patient_links {
+  link_id uuid [pk, not null, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  patient_id uuid [unique, not null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  indexes {
+    tenant_id [name: 'idx_tenant_patient_links_tenant']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (2 policies).
+  '''
+}
+
+Table tenants {
+  tenant_id uuid [pk, not null, default: `gen_random_uuid()`]
+  tenant_slug text [unique, not null]
+  display_name text [not null]
+  tenant_status text [not null, default: 'ACTIVE']
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+
+  Note: '''
+    RLS: enabled=True, forced=True (5 policies).
+    CHECK constraints (2):
+      - tenants_tenant_slug_check: CHECK ((tenant_slug ~ '^[a-z0-9][a-z0-9_-]{1,63}$'::text))
+      - tenants_tenant_status_check: CHECK ((tenant_status = ANY (ARRAY['ACTIVE'::text, 'SUSPENDED'::text])))
+  '''
+}
+
+Table users {
+  user_id uuid [pk, not null, default: `gen_random_uuid()`]
+  oidc_issuer text [not null]
+  oidc_subject text [not null]
+  display_name text [null]
+  email text [null]
+  account_status text [not null]
+  activated_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  suspended_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  updated_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  email_verified boolean [not null, default: false]
+  email_verified_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  idp_provisioning_status text [not null, default: 'LINKED']
+
+  indexes {
+    (oidc_issuer, oidc_subject) [unique, name: 'users_oidc_issuer_oidc_subject_key']
+    account_status [name: 'idx_users_account_status']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (8 policies).
+    CHECK constraints (4):
+      - chk_users_idp_provisioning_status: CHECK ((idp_provisioning_status = ANY (ARRAY['LINKED'::text, 'INVITED'::text, 'PENDING_VERIFICATION'::text, 'DISABLED'::text])))
+      - users_account_status_check: CHECK ((account_status = ANY (ARRAY['PENDING_ACTIVATION'::text, 'ACTIVE'::text, 'SUSPENDED'::text])))
+      - users_oidc_issuer_check: CHECK ((length(btrim(oidc_issuer)) > 0))
+      - users_oidc_subject_check: CHECK ((length(btrim(oidc_subject)) > 0))
+  '''
+}
+
+Table workflow_notifications {
+  notification_id uuid [pk, not null, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  recipient_user_id uuid [null]
+  recipient_subject text [not null]
+  recipient_role text [not null]
+  notification_type text [not null]
+  session_id uuid [not null]
+  report_id uuid [null]
+  title text [not null]
+  message text [not null]
+  created_by_subject text [not null]
+  created_at timestamptz [not null, default: `now()`, note: 'PG type: timestamp with time zone']
+  read_at timestamptz [null, note: 'PG type: timestamp with time zone']
+  idempotency_key text [null]
+
+  indexes {
+    (tenant_id, notification_id) [unique, name: 'uq_workflow_notifications_tenant_notif']
+    (tenant_id, recipient_subject, read_at, created_at) [name: 'idx_wn_recipient_unread', note: 'PG DDL: CREATE INDEX idx_wn_recipient_unread ON public.workflow_notifications USING btree (tenant_id, recipient_subject, read_at, created_at DESC)']
+    (tenant_id, idempotency_key) [unique, name: 'uq_workflow_notifications_tenant_idem', note: 'WHERE (idempotency_key IS NOT NULL)']
+  }
+
+  Note: '''
+    RLS: enabled=True, forced=True (5 policies).
+    Triggers: trg_workflow_notifications_immutable.
+    CHECK constraints (8):
+      - chk_wn_patient_only_released: CHECK (((recipient_role <> 'patient'::text) OR (notification_type = 'REPORT_RELEASED'::text)))
+      - chk_workflow_notifications_idem_len: CHECK (((idempotency_key IS NULL) OR ((btrim(idempotency_key) <> ''::text) AND (char_length(idempotency_key) <= 160))))
+      - workflow_notifications_created_by_subject_check: CHECK (((char_length(created_by_subject) >= 1) AND (char_length(created_by_subject) <= 255)))
+      - workflow_notifications_message_check: CHECK (((char_length(message) >= 1) AND (char_length(message) <= 1000)))
+      - workflow_notifications_notification_type_check: CHECK ((notification_type = ANY (ARRAY['STUDY_SUBMITTED_FOR_REVIEW'::text, 'STUDY_RETURNED_FOR_CORRECTION'::text, 'STUDY_RESUBMITTED'::text, 'STUDY_REJECTED'::text, 'STUDY_CANCELLED'::text, 'REPORT_APPROVED'::text, 'REPORT_RELEASED'::text, 'REVISION_REQUESTED'::text])))
+      - workflow_notifications_recipient_role_check: CHECK ((recipient_role = ANY (ARRAY['researcher_analyst'::text, 'clinician_reviewer'::text, 'patient'::text])))
+      - workflow_notifications_recipient_subject_check: CHECK (((char_length(recipient_subject) >= 1) AND (char_length(recipient_subject) <= 255)))
+      - workflow_notifications_title_check: CHECK (((char_length(title) >= 1) AND (char_length(title) <= 160)))
+  '''
+}
+
+// =============================================================================
+// Table Groups (8 Architectural Domains)
+// =============================================================================
+
+TableGroup Institution_Tenancy_Identity {
+  tenants
+  users
+  platform_roles
+  tenant_memberships
+  spring_session
+  spring_session_attributes
+  oauth2_authorized_client
+  oidc_provider_sessions
+  audit_logs
+}
+
+TableGroup Patient_Registry_Demographics_Consent {
+  patients
+  tenant_patient_links
+  patient_user_links
+  patient_consent_events
+  patient_profiles
+  patient_contacts
+  patient_medications
+  patient_allergies
+  patient_clinical_context
+}
+
+TableGroup Professional_Profiles_Care_Assignments {
+  professional_profiles
+  patient_care_assignments
+  session_reviewer_assignments
+}
+
+TableGroup Sleep_Studies_Sessions_Assets {
+  recording_sessions
+  session_tenant_map
+  session_owner_user_map
+  stream_assets
+  study_asset_versions
+  asset_mapping_decisions
+}
+
+TableGroup Quality_Assessment_Inference_Queue {
+  signal_quality_assessments
+  prediction_runs
+  inference_resource_leases
+}
+
+TableGroup Model_Provenance_Results {
+  model_versions
+  prediction_run_asset_inputs
+  predicted_event_intervals
+}
+
+TableGroup Clinical_Review_Reports {
+  clinical_reports
+  clinical_review_events
+}
+
+TableGroup Notifications_Delivery_Outbox {
+  workflow_notifications
+  notification_delivery_attempts
+  notification_outbox
+}
+
+// =============================================================================
+// Foreign Key References (75 database-enforced FKs)
+// =============================================================================
+
+Ref asset_mapping_decisions_asset_version_id_fkey: asset_mapping_decisions.asset_version_id > study_asset_versions.asset_version_id [delete: restrict]
+Ref asset_mapping_decisions_session_id_fkey: asset_mapping_decisions.session_id > recording_sessions.session_id [delete: cascade]
+Ref asset_mapping_decisions_tenant_id_fkey: asset_mapping_decisions.tenant_id > tenants.tenant_id [delete: restrict]
+Ref fk_amd_session_asset_version: asset_mapping_decisions.(session_id, asset_version_id) > study_asset_versions.(session_id, asset_version_id) [delete: restrict]
+Ref clinical_reports_patient_id_fkey: clinical_reports.patient_id > patients.patient_id [delete: restrict]
+Ref clinical_reports_session_id_fkey: clinical_reports.session_id > recording_sessions.session_id [delete: cascade]
+Ref clinical_reports_tenant_id_fkey: clinical_reports.tenant_id > tenants.tenant_id [delete: restrict]
+Ref fk_cr_session_patient: clinical_reports.(session_id, patient_id) > recording_sessions.(session_id, patient_id) [delete: restrict]
+Ref fk_cr_session_run: clinical_reports.(session_id, prediction_run_id) > prediction_runs.(session_id, run_id) [delete: restrict]
+Ref fk_cr_session_supersedes: clinical_reports.(session_id, supersedes_report_id) > clinical_reports.(session_id, report_id) [delete: restrict]
+Ref clinical_review_events_session_id_fkey: clinical_review_events.session_id > recording_sessions.session_id [delete: cascade]
+Ref clinical_review_events_tenant_id_fkey: clinical_review_events.tenant_id > tenants.tenant_id [delete: restrict]
+Ref fk_cre_session_report: clinical_review_events.(session_id, report_id) > clinical_reports.(session_id, report_id) [delete: restrict]
+Ref fk_nda_tenant_notification: notification_delivery_attempts.(tenant_id, notification_id) > workflow_notifications.(tenant_id, notification_id) [delete: restrict]
+Ref notification_delivery_attempts_tenant_id_fkey: notification_delivery_attempts.tenant_id > tenants.tenant_id
+Ref fk_outbox_tenant_notification: notification_outbox.(tenant_id, notification_id) > workflow_notifications.(tenant_id, notification_id) [delete: restrict]
+Ref notification_outbox_recipient_user_id_fkey: notification_outbox.recipient_user_id > users.user_id [delete: set null]
+Ref notification_outbox_tenant_id_fkey: notification_outbox.tenant_id > tenants.tenant_id
+Ref patient_allergies_patient_id_fkey: patient_allergies.patient_id > patients.patient_id
+Ref patient_allergies_tenant_id_fkey: patient_allergies.tenant_id > tenants.tenant_id
+Ref patient_care_assignments_clinician_user_id_fkey: patient_care_assignments.clinician_user_id > users.user_id
+Ref patient_care_assignments_patient_id_fkey: patient_care_assignments.patient_id > patients.patient_id
+Ref patient_care_assignments_tenant_id_fkey: patient_care_assignments.tenant_id > tenants.tenant_id
+Ref patient_clinical_context_patient_id_fkey: patient_clinical_context.patient_id > patients.patient_id
+Ref patient_clinical_context_tenant_id_fkey: patient_clinical_context.tenant_id > tenants.tenant_id
+Ref patient_consent_events_patient_id_fkey: patient_consent_events.patient_id > patients.patient_id [delete: restrict]
+Ref patient_consent_events_tenant_id_fkey: patient_consent_events.tenant_id > tenants.tenant_id [delete: restrict]
+Ref patient_consent_events_user_id_fkey: patient_consent_events.user_id > users.user_id [delete: restrict]
+Ref patient_contacts_patient_id_fkey: patient_contacts.patient_id > patients.patient_id
+Ref patient_contacts_tenant_id_fkey: patient_contacts.tenant_id > tenants.tenant_id
+Ref patient_medications_patient_id_fkey: patient_medications.patient_id > patients.patient_id
+Ref patient_medications_tenant_id_fkey: patient_medications.tenant_id > tenants.tenant_id
+Ref patient_profiles_merged_into_patient_id_fkey: patient_profiles.merged_into_patient_id > patients.patient_id
+Ref patient_profiles_patient_id_fkey: patient_profiles.patient_id > patients.patient_id
+Ref patient_profiles_tenant_id_fkey: patient_profiles.tenant_id > tenants.tenant_id
+Ref patient_user_links_patient_id_fkey: patient_user_links.patient_id > patients.patient_id [delete: restrict]
+Ref patient_user_links_user_id_fkey: patient_user_links.user_id > users.user_id [delete: cascade]
+Ref patient_user_links_verified_by_user_id_fkey: patient_user_links.verified_by_user_id > users.user_id
+Ref patients_tenant_id_fkey: patients.tenant_id > tenants.tenant_id [delete: restrict]
+Ref platform_roles_user_id_fkey: platform_roles.user_id > users.user_id [delete: cascade]
+Ref predicted_event_intervals_run_id_fkey: predicted_event_intervals.run_id > prediction_runs.run_id [delete: cascade]
+Ref fk_prai_session_asset_version: prediction_run_asset_inputs.(session_id, asset_version_id) > study_asset_versions.(session_id, asset_version_id) [delete: restrict]
+Ref fk_prai_session_run: prediction_run_asset_inputs.(session_id, run_id) > prediction_runs.(session_id, run_id) [delete: cascade]
+Ref prediction_run_asset_inputs_legacy_stream_asset_id_fkey: prediction_run_asset_inputs.legacy_stream_asset_id > stream_assets.asset_id [delete: restrict]
+Ref prediction_run_asset_inputs_session_id_fkey: prediction_run_asset_inputs.session_id > recording_sessions.session_id [delete: cascade]
+Ref prediction_run_asset_inputs_tenant_id_fkey: prediction_run_asset_inputs.tenant_id > tenants.tenant_id [delete: restrict]
+Ref fk_prediction_runs_session_quality: prediction_runs.(session_id, quality_assessment_id) > signal_quality_assessments.(session_id, qc_id) [delete: cascade]
+Ref prediction_runs_model_version_id_fkey: prediction_runs.model_version_id > model_versions.model_version_id
+Ref prediction_runs_session_id_fkey: prediction_runs.session_id > recording_sessions.session_id [delete: cascade]
+Ref professional_profiles_primary_tenant_id_fkey: professional_profiles.primary_tenant_id > tenants.tenant_id
+Ref professional_profiles_user_id_fkey: professional_profiles.user_id > users.user_id
+Ref recording_sessions_patient_id_fkey: recording_sessions.patient_id > patients.patient_id [delete: restrict]
+Ref recording_sessions_tenant_id_fkey: recording_sessions.tenant_id > tenants.tenant_id [delete: restrict]
+Ref session_owner_user_map_owner_user_id_fkey: session_owner_user_map.owner_user_id > users.user_id [delete: restrict]
+Ref session_owner_user_map_session_id_fkey: session_owner_user_map.session_id > recording_sessions.session_id [delete: cascade]
+Ref session_reviewer_assignments_session_id_fkey: session_reviewer_assignments.session_id > recording_sessions.session_id [delete: cascade]
+Ref session_tenant_map_session_id_fkey: session_tenant_map.session_id > recording_sessions.session_id [delete: cascade]
+Ref session_tenant_map_tenant_id_fkey: session_tenant_map.tenant_id > tenants.tenant_id [delete: restrict]
+Ref signal_quality_assessments_session_id_fkey: signal_quality_assessments.session_id > recording_sessions.session_id [delete: cascade]
+Ref spring_session_attributes_fk: spring_session_attributes.session_primary_id > spring_session.primary_id [delete: cascade]
+Ref stream_assets_session_id_fkey: stream_assets.session_id > recording_sessions.session_id [delete: cascade]
+Ref fk_sav_session_source_version: study_asset_versions.(session_id, source_asset_version_id) > study_asset_versions.(session_id, asset_version_id) [delete: restrict]
+Ref fk_sav_session_supersedes_version: study_asset_versions.(session_id, supersedes_version_id) > study_asset_versions.(session_id, asset_version_id) [delete: restrict]
+Ref study_asset_versions_session_id_fkey: study_asset_versions.session_id > recording_sessions.session_id [delete: cascade]
+Ref study_asset_versions_source_asset_version_id_fkey: study_asset_versions.source_asset_version_id > study_asset_versions.asset_version_id [delete: restrict]
+Ref study_asset_versions_supersedes_version_id_fkey: study_asset_versions.supersedes_version_id > study_asset_versions.asset_version_id [delete: restrict]
+Ref study_asset_versions_tenant_id_fkey: study_asset_versions.tenant_id > tenants.tenant_id [delete: restrict]
+Ref tenant_memberships_tenant_id_fkey: tenant_memberships.tenant_id > tenants.tenant_id [delete: restrict]
+Ref tenant_memberships_user_id_fkey: tenant_memberships.user_id > users.user_id [delete: cascade]
+Ref tenant_patient_links_patient_id_fkey: tenant_patient_links.patient_id > patients.patient_id [delete: restrict]
+Ref tenant_patient_links_tenant_id_fkey: tenant_patient_links.tenant_id > tenants.tenant_id [delete: restrict]
+Ref fk_wn_session_report: workflow_notifications.(session_id, report_id) > clinical_reports.(session_id, report_id) [delete: restrict]
+Ref workflow_notifications_recipient_user_id_fkey: workflow_notifications.recipient_user_id > users.user_id [delete: cascade]
+Ref workflow_notifications_session_id_fkey: workflow_notifications.session_id > recording_sessions.session_id [delete: cascade]
+Ref workflow_notifications_tenant_id_fkey: workflow_notifications.tenant_id > tenants.tenant_id [delete: restrict]
