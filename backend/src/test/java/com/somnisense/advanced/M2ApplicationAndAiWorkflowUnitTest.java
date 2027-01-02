@@ -216,12 +216,13 @@ class M2ApplicationAndAiWorkflowUnitTest {
         // Disabled email adapter records SKIPPED_UNCONFIGURED
         TestEmailDeliveryAdapter disabled = new TestEmailDeliveryAdapter("disabled");
         svc.setEmailDeliveryPort(disabled);
-        svc.emitIdempotent(
+        var emitted = svc.emitIdempotent(
                 tenantId, userId, "pat-sub", DomainEnums.NotificationRecipientRole.patient,
                 DomainEnums.WorkflowNotificationType.REPORT_RELEASED, sessionId, reportId,
                 "Report released", "Sensitive clinical text must NOT go in email", "doc-sub",
                 "rel-1", "patient@test.invalid"
         );
+        assertTrue(emitted != null && emitted.getNotificationId() != null, "emitIdempotent must return persisted notificationId");
         // Duplicate call with same idempotencyKey is a no-op
         svc.emitIdempotent(
                 tenantId, userId, "pat-sub", DomainEnums.NotificationRecipientRole.patient,

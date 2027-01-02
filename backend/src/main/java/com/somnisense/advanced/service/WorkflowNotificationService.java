@@ -4,6 +4,7 @@ import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.domain.NotificationDeliveryAttemptEntity;
 import com.somnisense.advanced.domain.WorkflowNotificationEntity;
 import com.somnisense.advanced.repository.NotificationDeliveryAttemptRepository;
+import com.somnisense.advanced.repository.NotificationOutboxRepository;
 import com.somnisense.advanced.repository.WorkflowNotificationRepository;
 import com.somnisense.advanced.security.DbContextHolder;
 import com.somnisense.advanced.security.DbExecutionContext;
@@ -49,6 +50,8 @@ public class WorkflowNotificationService {
     private final TransactionTemplate readTx;
     private final TransactionTemplate writeTx;
     private volatile NotificationDeliveryAttemptRepository deliveryAttemptRepository;
+    private volatile NotificationOutboxRepository outboxRepository;
+    private volatile OperationalMetrics operationalMetrics;
     private volatile EmailDeliveryPort emailDeliveryPort;
 
     public WorkflowNotificationService(
@@ -71,6 +74,16 @@ public class WorkflowNotificationService {
     @Autowired(required = false)
     public void setEmailDeliveryPort(EmailDeliveryPort emailDeliveryPort) {
         this.emailDeliveryPort = emailDeliveryPort;
+    }
+
+    @Autowired(required = false)
+    public void setOutboxRepository(NotificationOutboxRepository outboxRepository) {
+        this.outboxRepository = outboxRepository;
+    }
+
+    @Autowired(required = false)
+    public void setOperationalMetrics(OperationalMetrics operationalMetrics) {
+        this.operationalMetrics = operationalMetrics;
     }
 
     /**
@@ -117,7 +130,7 @@ public class WorkflowNotificationService {
         if (recipientSubject == null || recipientSubject.isBlank()) {
             return null;
         }
-        String cleanKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : truncate(idempotencyKey.trim(), 160);
+        String cleanKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : truncate(idempotencyKey.trim(), 140);
         String cleanTitle = truncate(title, 160);
         String cleanMessage = truncate(message, 1000);
         String cleanActor = createdBySubject != null && !createdBySubject.isBlank() ? createdBySubject : "system";
@@ -163,6 +176,7 @@ public class WorkflowNotificationService {
             if (inserted == 0) {
                 return null;
             }
+            entity.assignGeneratedNotificationIdOnce(notificationId);
             saved = entity;
         } else {
             saved = notificationRepository.saveAndFlush(entity);
@@ -170,14 +184,35 @@ public class WorkflowNotificationService {
         }
 
         if (deliveryAttemptRepository != null && notificationId != null) {
-            String inAppKey = cleanKey != null ? truncate(cleanKey + ":in_app", 160) : null;
+            String inAppKey = cleanKey != null ? cleanKey + ":in_app" : null;
             recordDeliveryAttemptSafe(
                     notificationId, tenantId, "IN_APP", "SENT", "in_app",
                     notificationId.toString(), null, inAppKey
             );
-            if (optionalGenericEmailRecipient != null && !optionalGenericEmailRecipient.isBlank()) {
-                String emailKey = cleanKey != null ? truncate(cleanKey + ":email", 160) : null;
-                recordGenericEmailAttempt(notificationId, tenantId, optionalGenericEmailRecipient.trim(), emailKey);
+        }
+        if (notificationId != null && optionalGenericEmailRecipient != null && !optionalGenericEmailRecipient.isBlank()) {
+            String cleanEmail = optionalGenericEmailRecipient.trim();
+            if (cleanEmail.length() <= 320) {
+                String emailKey = cleanKey != null ? cleanKey + ":email" : null;
+                if (outboxRepository != null) {
+                    int enq = outboxRepository.enqueueIfAbsent(
+                            UUID.randomUUID(),
+                            tenantId,
+                            notificationId,
+                            "EMAIL",
+                            "GENERIC_WORKFLOW_UPDATE",
+                            recipientUserId,
+                            cleanEmail,
+                            emailKey,
+                            5,
+                            Instant.now()
+                    );
+                    if (enq > 0 && operationalMetrics != null) {
+                        operationalMetrics.outboxOutcome("enqueued");
+                    }
+                } else if (deliveryAttemptRepository != null) {
+                    recordGenericEmailAttempt(notificationId, tenantId, cleanEmail, emailKey);
+                }
             }
         }
         return saved;

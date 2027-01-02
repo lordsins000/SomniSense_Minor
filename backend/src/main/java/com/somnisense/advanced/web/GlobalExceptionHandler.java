@@ -9,10 +9,12 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -71,6 +73,42 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(AccessDeniedException.class)
     public void rethrowAccessDenied(AccessDeniedException ex) {
         throw ex;
+    }
+
+    @ExceptionHandler({DataAccessException.class, TransactionSystemException.class})
+    public ProblemDetail handleDatabaseException(Exception ex, HttpServletRequest req) {
+        if (hasSqlState(ex, "42501")) {
+            log.atWarn()
+                    .addKeyValue("service", "backend")
+                    .addKeyValue("event", "RLS_ACCESS_DENIED")
+                    .addKeyValue(RequestCorrelation.MDC_KEY, RequestCorrelation.currentOrCreate())
+                    .addKeyValue("outcome", "deny")
+                    .addKeyValue("error_code", "ACCESS_DENIED")
+                    .log("database_rls_denied");
+            ProblemDetail pd = ProblemDetail.forStatusAndDetail(
+                    HttpStatus.FORBIDDEN,
+                    "Access denied by institutional authorization policy."
+            );
+            pd.setTitle("ACCESS_DENIED");
+            pd.setProperty("errorCode", "ACCESS_DENIED");
+            pd.setInstance(safeInstanceUri(req));
+            return pd;
+        }
+        return handleUnexpected(ex, req);
+    }
+
+    private static boolean hasSqlState(Throwable ex, String targetSqlState) {
+        Set<Throwable> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable cur = ex;
+        int depth = 0;
+        while (cur != null && depth < 12 && seen.add(cur)) {
+            if (cur instanceof java.sql.SQLException sqlEx && targetSqlState.equals(sqlEx.getSQLState())) {
+                return true;
+            }
+            cur = cur.getCause();
+            depth++;
+        }
+        return false;
     }
 
     @ExceptionHandler(Exception.class)

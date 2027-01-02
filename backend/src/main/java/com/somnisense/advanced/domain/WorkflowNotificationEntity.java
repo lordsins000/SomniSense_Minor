@@ -123,6 +123,17 @@ public class WorkflowNotificationEntity {
     }
 
     public UUID getNotificationId() { return notificationId; }
+
+    /** Assigns the UUID generated prior to an atomic native INSERT ... ON CONFLICT DO NOTHING. */
+    public void assignGeneratedNotificationIdOnce(UUID notificationId) {
+        if (notificationId == null) {
+            throw new IllegalArgumentException("notificationId must not be null");
+        }
+        if (this.notificationId != null && !this.notificationId.equals(notificationId)) {
+            throw new IllegalStateException("notificationId is already assigned and immutable");
+        }
+        this.notificationId = notificationId;
+    }
     public UUID getTenantId() { return tenantId; }
     public UUID getRecipientUserId() { return recipientUserId; }
     public String getRecipientSubject() { return recipientSubject; }

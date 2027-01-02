@@ -61,6 +61,7 @@ class M2SchemaAndNotificationDeliveryIntegrationTest {
         Flyway latest = Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), MIG_ROLE, MIG_PASS)
                 .locations("classpath:db/migration")
+                .target("30")
                 .load();
         assertEquals(5, latest.migrate().migrationsExecuted);
     }

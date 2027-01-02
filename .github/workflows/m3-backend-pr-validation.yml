@@ -1,0 +1,70 @@
+name: M3 Backend PR Validation
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+      - 'phase1/**'
+      - 'feature/backend-*'
+    paths:
+      - 'backend/**'
+      - 'inference_service/**'
+      - 'docs/architecture/openapi/**'
+      - '.github/workflows/m3-backend-pr-validation.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m3-backend-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-pg19-and-openapi:
+    name: Java 25, PG19 V1-V31, RLS & OpenAPI Contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Run M1-M3 backend unit, PG19 integration, backup/restore & OpenAPI tests
+        run: |
+          bash ./backend/mvnw -B -f backend/pom.xml test \
+            -Dtest=M1IdentityAndPatientDomainUnitTest,M1SecurePlatformFoundationIntegrationTest,M2ApplicationAndAiWorkflowUnitTest,M2SchemaAndNotificationDeliveryIntegrationTest,M3OutboxAndPatientDomainUnitTest,M3Release1AcceptanceIntegrationTest,M3OpenApiContractExportTest,P3AssetToInferenceBridgeTest,P4ClinicalWorkflowAndReportingTest,P6SecurityReliabilityHardeningTest,SecurityConfigFailClosedTest,GlobalExceptionHandlerDiagnosticsTest,OperationalMetricsTest
+
+      - name: Verify committed OpenAPI contract matches generated artifact
+        run: |
+          git diff --exit-code docs/architecture/openapi/somnisense-v1-openapi.json
+
+  python-inference-unit:
+    name: Python 3.12 Inference Service Tests (no model weights)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned uv and run inference_service unit tests
+        run: |
+          python -m pip install --no-cache-dir "uv==0.13.9"
+          uv sync --project inference_service --frozen
+          uv run --project inference_service pytest inference_service/tests/test_m2_mapping_and_parity.py inference_service/tests/test_api_and_quality_audit.py inference_service/tests/test_security_and_bundle.py -q
