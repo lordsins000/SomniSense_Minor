@@ -400,7 +400,7 @@ class P4ClinicalWorkflowAndReportingTest {
                 .isInstanceOf(ApiExceptions.ApiProblemException.class)
                 .extracting(e -> ((ApiExceptions.ApiProblemException) e).getErrorCode())
                 .isEqualTo("SYNTHETIC_PATIENT_PORTAL_FORBIDDEN");
-        verify(notifSvc, never()).emit(any(), any(), any(), eq(DomainEnums.NotificationRecipientRole.patient), any(), any(), any(), any(), any(), any());
+        verify(notifSvc, never()).emitIdempotent(any(), any(), any(), eq(DomainEnums.NotificationRecipientRole.patient), any(), any(), any(), any(), any(), any(), any(), any());
 
         // Real patient requesting unreleased/unknown report UUID receives uniform 404
         UUID realPatientId = UUID.randomUUID();
@@ -494,10 +494,11 @@ class P4ClinicalWorkflowAndReportingTest {
         assertThat(submitted.clinicalWorkflowStatus()).isEqualTo(DomainEnums.ClinicalWorkflowStatus.AWAITING_DOCTOR_REVIEW);
         assertThat(submitted.aiInferenceAvailable()).isFalse();
         verify(assignRepo).save(any(SessionReviewerAssignmentEntity.class));
-        verify(notifSvc).emit(eq(TENANT_ID), any(), eq("dr-1"),
+        verify(notifSvc).emitIdempotent(eq(TENANT_ID), any(), eq("dr-1"),
                 eq(DomainEnums.NotificationRecipientRole.clinician_reviewer),
                 eq(DomainEnums.WorkflowNotificationType.STUDY_SUBMITTED_FOR_REVIEW),
-                eq(sessionId), any(), anyString(), anyString(), eq("staff-1"));
+                eq(sessionId), any(), anyString(), anyString(), eq("staff-1"),
+                eq("submit:" + sessionId + ":v1"), any());
 
         // Doctor starts review -> returns for correction
         DbContextHolder.set(DbExecutionContext.authenticatedUser(
@@ -590,13 +591,14 @@ class P4ClinicalWorkflowAndReportingTest {
         var res1 = service.releaseReportToPatient(
                 sessionId, reportId, new P4Dtos.ReleaseClinicalReportRequest(0, 0), auth("dr-1", "clinician_reviewer"));
         assertThat(res1.reportStatus()).isEqualTo(DomainEnums.ClinicalReportStatus.RELEASED);
-        verify(notifSvc).emit(
+        verify(notifSvc).emitIdempotent(
                 eq(TENANT_ID), eq(linkedUserId), eq("pat-9101"),
                 eq(DomainEnums.NotificationRecipientRole.patient),
                 eq(DomainEnums.WorkflowNotificationType.REPORT_RELEASED),
                 eq(sessionId), eq(reportId),
                 eq("New clinician-released report available"),
-                anyString(), eq("dr-1"));
+                anyString(), eq("dr-1"),
+                eq("report-released:" + reportId + ":patient:" + linkedUserId), any());
 
         // Reset session & report to APPROVED for next branches
         session.setClinicalWorkflowStatus(DomainEnums.ClinicalWorkflowStatus.APPROVED);
@@ -615,9 +617,9 @@ class P4ClinicalWorkflowAndReportingTest {
                         DomainEnums.ConsentEventType.WITHDRAWN, "v1", "pat-9101", UUID.randomUUID())));
         service.releaseReportToPatient(
                 sessionId, reportId, new P4Dtos.ReleaseClinicalReportRequest(0, 0), auth("dr-1", "clinician_reviewer"));
-        verify(notifSvc, never()).emit(
+        verify(notifSvc, never()).emitIdempotent(
                 any(), any(), any(), eq(DomainEnums.NotificationRecipientRole.patient),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any());
 
         // 3. Empty recipient (unlinked / suspended / non-released) -> NO patient notification
         session.setClinicalWorkflowStatus(DomainEnums.ClinicalWorkflowStatus.APPROVED);
@@ -632,8 +634,8 @@ class P4ClinicalWorkflowAndReportingTest {
 
         service.releaseReportToPatient(
                 sessionId, reportId, new P4Dtos.ReleaseClinicalReportRequest(0, 0), auth("dr-1", "clinician_reviewer"));
-        verify(notifSvc, never()).emit(
+        verify(notifSvc, never()).emitIdempotent(
                 any(), any(), any(), eq(DomainEnums.NotificationRecipientRole.patient),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any());
     }
 }

@@ -57,6 +57,9 @@ public class WorkflowNotificationEntity {
     @Column(name = "created_by_subject", nullable = false, updatable = false)
     private String createdBySubject;
 
+    @Column(name = "idempotency_key", updatable = false, length = 160)
+    private String idempotencyKey;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
 
@@ -78,6 +81,23 @@ public class WorkflowNotificationEntity {
             String message,
             String createdBySubject
     ) {
+        this(tenantId, recipientUserId, recipientSubject, recipientRole, notificationType,
+                sessionId, reportId, title, message, createdBySubject, null);
+    }
+
+    public WorkflowNotificationEntity(
+            UUID tenantId,
+            UUID recipientUserId,
+            String recipientSubject,
+            DomainEnums.NotificationRecipientRole recipientRole,
+            DomainEnums.WorkflowNotificationType notificationType,
+            UUID sessionId,
+            UUID reportId,
+            String title,
+            String message,
+            String createdBySubject,
+            String idempotencyKey
+    ) {
         if (recipientRole == DomainEnums.NotificationRecipientRole.patient
                 && notificationType != DomainEnums.WorkflowNotificationType.REPORT_RELEASED) {
             throw new IllegalArgumentException("Patients may only receive REPORT_RELEASED notifications.");
@@ -92,6 +112,7 @@ public class WorkflowNotificationEntity {
         this.title = title;
         this.message = message;
         this.createdBySubject = createdBySubject;
+        this.idempotencyKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey.trim();
         this.createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
     }
 
@@ -112,6 +133,7 @@ public class WorkflowNotificationEntity {
     public String getTitle() { return title; }
     public String getMessage() { return message; }
     public String getCreatedBySubject() { return createdBySubject; }
+    public String getIdempotencyKey() { return idempotencyKey; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getReadAt() { return readAt; }
 }

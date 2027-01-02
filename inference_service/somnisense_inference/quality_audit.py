@@ -35,6 +35,8 @@ from somnisense_inference.schemas import QualityAuditRequest, QualityAuditRespon
 from somnisense_inference.security import InternalSecurityError, resolve_contained_path
 
 MAX_CSV_ROWS = 500_000
+MAX_CSV_COLUMNS = 128
+MAX_CSV_LINE_CHARS = 65_536
 _MISSING_CSV_TOKENS = frozenset({"", "nan", "-", "na", "null", "none"})
 _NUMERIC_HEADER_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 
@@ -182,7 +184,48 @@ def _stream_summary_and_4khz_mono(wav_path: Path, hdr: WavHeaderInfo) -> tuple[S
     return summary, pcm16_4k
 
 
-def read_spo2_csv_series(csv_path: Path, max_bytes: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _resolve_csv_column_index(header: list[str], requested: Optional[str], default_idx: int, label: str) -> int:
+    if requested is None or not requested.strip():
+        return default_idx
+    target = requested.strip()
+    stripped = [h.strip() for h in header]
+    for i, col in enumerate(stripped):
+        if col == target:
+            return i
+    target_low = target.lower()
+    for i, col in enumerate(stripped):
+        if col.lower() == target_low:
+            return i
+    safe_target = target[:64]
+    raise InternalSecurityError(
+        400, "INVALID_CSV_FORMAT", f"Mapped SpO2 {label} column '{safe_target}' not found in CSV header."
+    )
+
+
+MAX_TOTAL_CSV_LINES = MAX_CSV_ROWS + 10_000
+
+
+def _read_bounded_csv_line(fh) -> Optional[str]:
+    raw_line = fh.readline(MAX_CSV_LINE_CHARS + 2)
+    if not raw_line:
+        return None
+    stripped_line = raw_line.rstrip("\r\n")
+    if len(stripped_line) > MAX_CSV_LINE_CHARS or (
+        len(raw_line) > MAX_CSV_LINE_CHARS and not raw_line.endswith(("\n", "\r"))
+    ):
+        raise InternalSecurityError(
+            400, "INVALID_CSV_FORMAT", f"SpO2 CSV line exceeds {MAX_CSV_LINE_CHARS} character limit."
+        )
+    return raw_line
+
+
+def read_spo2_csv_series(
+    csv_path: Path,
+    max_bytes: int,
+    *,
+    timestamp_column: Optional[str] = None,
+    measurement_column: Optional[str] = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Stream-parse SpO2 CSV returning (t_rel_s, spo2_values, finite_valid_mask)."""
     size = csv_path.stat().st_size
     if size <= 0 or size > max_bytes:
@@ -191,27 +234,51 @@ def read_spo2_csv_series(csv_path: Path, max_bytes: int) -> tuple[np.ndarray, np
     s_vals: list[float] = []
     valid_flags: list[bool] = []
     prev_t = -math.inf
+    total_lines = 0
     try:
         with open(csv_path, "r", encoding="utf-8-sig", newline="") as fh:
-            reader = csv.reader(fh, strict=True)
-            header = next(reader, None)
+            raw_header = _read_bounded_csv_line(fh)
+            if raw_header is None or not raw_header.strip():
+                raise InternalSecurityError(400, "INVALID_CSV_FORMAT", "SpO2 CSV missing required columns.")
+            header = next(csv.reader([raw_header.rstrip("\r\n")], strict=True), None)
             if header is None or len(header) < 2:
                 raise InternalSecurityError(400, "INVALID_CSV_FORMAT", "SpO2 CSV missing required columns.")
+            if len(header) > MAX_CSV_COLUMNS:
+                raise InternalSecurityError(
+                    400, "INVALID_CSV_FORMAT", f"SpO2 CSV exceeds maximum allowed column count ({MAX_CSV_COLUMNS})."
+                )
             n_cols = len(header)
             if any(not c.strip() for c in header):
                 raise InternalSecurityError(
                     400, "INVALID_CSV_FORMAT", "SpO2 CSV header must not contain empty column names."
                 )
-            if _looks_numeric_header(header[0].strip()):
+            ts_idx = _resolve_csv_column_index(header, timestamp_column, 0, "timestamp")
+            meas_idx = _resolve_csv_column_index(header, measurement_column, 1, "measurement")
+            if ts_idx == meas_idx:
+                raise InternalSecurityError(
+                    400, "INVALID_CSV_FORMAT", "SpO2 timestamp and measurement columns must differ."
+                )
+            if _looks_numeric_header(header[ts_idx].strip()):
                 raise InternalSecurityError(
                     400, "INVALID_CSV_FORMAT", "SpO2 CSV appears to be missing a non-numeric header row."
                 )
-            for row in reader:
+            while True:
+                raw_line = _read_bounded_csv_line(fh)
+                if raw_line is None:
+                    break
+                total_lines += 1
+                if total_lines > MAX_TOTAL_CSV_LINES:
+                    raise InternalSecurityError(
+                        400, "INVALID_CSV_FORMAT", f"SpO2 CSV exceeds maximum total line limit ({MAX_TOTAL_CSV_LINES})."
+                    )
+                if not raw_line.strip():
+                    continue
+                row = next(csv.reader([raw_line.rstrip("\r\n")], strict=True), [])
                 if not row or all(not c.strip() for c in row):
                     continue
                 if len(row) != n_cols:
                     raise InternalSecurityError(400, "INVALID_CSV_FORMAT", "SpO2 CSV column count mismatch.")
-                t_rel = _parse_finite_csv_float(row[0].strip(), "SpO2 timestamp")
+                t_rel = _parse_finite_csv_float(row[ts_idx].strip(), "SpO2 timestamp")
                 if not math.isfinite(t_rel) or t_rel < 0.0 or t_rel <= prev_t:
                     raise InternalSecurityError(
                         400,
@@ -233,7 +300,7 @@ def read_spo2_csv_series(csv_path: Path, max_bytes: int) -> tuple[np.ndarray, np
                     )
                 t_vals.append(t_rel)
 
-                tok = row[1].strip()
+                tok = row[meas_idx].strip()
                 if tok.lower() in _MISSING_CSV_TOKENS:
                     s_vals.append(float("nan"))
                     valid_flags.append(False)
@@ -246,7 +313,9 @@ def read_spo2_csv_series(csv_path: Path, max_bytes: int) -> tuple[np.ndarray, np
                     s_vals.append(val)
                     valid_flags.append(True)
 
-                for c_idx in range(2, n_cols):
+                for c_idx in range(n_cols):
+                    if c_idx == ts_idx or c_idx == meas_idx:
+                        continue
                     extra_tok = row[c_idx].strip()
                     if extra_tok.lower() in _MISSING_CSV_TOKENS:
                         continue
@@ -340,7 +409,12 @@ def _execute_phase6b_quality_audit(
             forbid_staging=True,
             expected_sha256=req.spo2_expected_sha256,
         )
-        t_csv, s_csv, _ = read_spo2_csv_series(csv_path, max_bytes=max_csv_bytes)
+        t_csv, s_csv, _ = read_spo2_csv_series(
+            csv_path,
+            max_bytes=max_csv_bytes,
+            timestamp_column=req.spo2_timestamp_column,
+            measurement_column=req.spo2_measurement_column,
+        )
         n_csv_rows = int(len(t_csv))
         _, _, spo2_mask_1hz = build_1hz_causal_spo2_grid(t_csv, s_csv)
         spo2_valid_arr = spo2_mask_1hz > 0.5

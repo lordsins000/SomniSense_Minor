@@ -1,9 +1,11 @@
 package com.somnisense.advanced.service;
 
+import com.somnisense.advanced.domain.AssetMappingDecisionEntity;
 import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.domain.RecordingSessionEntity;
 import com.somnisense.advanced.domain.StreamAssetEntity;
 import com.somnisense.advanced.domain.StudyAssetVersionEntity;
+import com.somnisense.advanced.repository.AssetMappingDecisionRepository;
 import com.somnisense.advanced.repository.StreamAssetRepository;
 import com.somnisense.advanced.repository.StudyAssetVersionRepository;
 import com.somnisense.advanced.web.ApiExceptions;
@@ -17,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -42,8 +45,24 @@ public class AuthoritativeAssetResolver {
             Integer versionNumber,
             String storageUri,
             String sha256Hex,
-            long byteSize
+            long byteSize,
+            String timestampColumn,
+            String measurementColumn,
+            String timezoneOverride
     ) {
+        public ResolvedAsset(
+                DomainEnums.StreamKind streamKind,
+                DomainEnums.AssetSource source,
+                UUID assetVersionId,
+                UUID legacyStreamAssetId,
+                Integer versionNumber,
+                String storageUri,
+                String sha256Hex,
+                long byteSize
+        ) {
+            this(streamKind, source, assetVersionId, legacyStreamAssetId, versionNumber,
+                    storageUri, sha256Hex, byteSize, null, null, null);
+        }
     }
 
     public record ResolvedAssetSnapshot(
@@ -61,13 +80,24 @@ public class AuthoritativeAssetResolver {
 
     private final StudyAssetVersionRepository assetVersionRepository;
     private final StreamAssetRepository streamAssetRepository;
+    private final AssetMappingDecisionRepository mappingDecisionRepository;
 
     public AuthoritativeAssetResolver(
             StudyAssetVersionRepository assetVersionRepository,
             StreamAssetRepository streamAssetRepository
     ) {
+        this(assetVersionRepository, streamAssetRepository, null);
+    }
+
+    @Autowired
+    public AuthoritativeAssetResolver(
+            StudyAssetVersionRepository assetVersionRepository,
+            StreamAssetRepository streamAssetRepository,
+            AssetMappingDecisionRepository mappingDecisionRepository
+    ) {
         this.assetVersionRepository = assetVersionRepository;
         this.streamAssetRepository = streamAssetRepository;
+        this.mappingDecisionRepository = mappingDecisionRepository;
     }
 
     public ResolvedAssetSnapshot resolveForSession(RecordingSessionEntity session, boolean requireValidForInference) {
@@ -103,6 +133,20 @@ public class AuthoritativeAssetResolver {
                     }
                     continue;
                 }
+                String tsCol = null;
+                String measCol = null;
+                String tzOverride = null;
+                boolean isCsvStream = v.getStreamKind() != null && v.getStreamKind().name().endsWith("_CSV");
+                if (isCsvStream && mappingDecisionRepository != null && v.getAssetVersionId() != null) {
+                    List<AssetMappingDecisionEntity> decisions = mappingDecisionRepository
+                            .findAllByAssetVersionIdOrderByDecidedAtDescDecisionIdDesc(v.getAssetVersionId());
+                    if (decisions != null && !decisions.isEmpty()) {
+                        AssetMappingDecisionEntity latest = decisions.get(0);
+                        tsCol = blankToNull(latest.getTimestampColumn());
+                        measCol = blankToNull(latest.getMeasurementColumn());
+                        tzOverride = blankToNull(latest.getTimezoneOverride());
+                    }
+                }
                 byKind.putIfAbsent(v.getStreamKind(), new ResolvedAsset(
                         v.getStreamKind(),
                         DomainEnums.AssetSource.STUDY_ASSET_VERSIONS,
@@ -111,7 +155,10 @@ public class AuthoritativeAssetResolver {
                         v.getVersionNumber(),
                         v.getStorageUri(),
                         v.getSha256Hex(),
-                        v.getByteSize()
+                        v.getByteSize(),
+                        tsCol,
+                        measCol,
+                        tzOverride
                 ));
             }
 
@@ -155,6 +202,10 @@ public class AuthoritativeAssetResolver {
         );
     }
 
+    private static String blankToNull(String value) {
+        return (value == null || value.isBlank()) ? null : value.trim();
+    }
+
     public static String computeSnapshotSha256(List<ResolvedAsset> assets) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -168,6 +219,9 @@ public class AuthoritativeAssetResolver {
                         .append('|').append(a.source().name())
                         .append('|').append(id)
                         .append('|').append(a.sha256Hex() != null ? a.sha256Hex().toLowerCase() : "")
+                        .append('|').append(a.timestampColumn() != null ? a.timestampColumn() : "")
+                        .append('|').append(a.measurementColumn() != null ? a.measurementColumn() : "")
+                        .append('|').append(a.timezoneOverride() != null ? a.timezoneOverride() : "")
                         .append('\n');
             }
             byte[] digest = md.digest(canon.toString().getBytes(StandardCharsets.UTF_8));

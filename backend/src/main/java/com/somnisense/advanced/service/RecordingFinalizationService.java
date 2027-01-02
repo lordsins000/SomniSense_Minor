@@ -327,7 +327,8 @@ public class RecordingFinalizationService {
             return blobStorage.inspectVerifiedAsset(
                     asset.storageUri(),
                     asset.sha256Hex(),
-                    path -> streamValidator.inspectForFinalization(asset.streamKind(), path)
+                    path -> streamValidator.inspectForFinalization(
+                            asset.streamKind(), path, asset.timestampColumn(), asset.measurementColumn())
             );
         } catch (ApiExceptions.ChecksumMismatchException ex) {
             auditService.recordIndependent(auth, "FINALIZE_CHECKSUM_FAIL", "session:" + sessionId + ":" + asset.streamKind(), DomainEnums.AuditOutcome.ERROR);

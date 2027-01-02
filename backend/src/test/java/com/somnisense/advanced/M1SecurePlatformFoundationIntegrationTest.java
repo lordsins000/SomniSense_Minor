@@ -63,6 +63,7 @@ class M1SecurePlatformFoundationIntegrationTest {
         Flyway latest = Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), MIG_ROLE, MIG_PASS)
                 .locations("classpath:db/migration")
+                .target("29")
                 .load();
         assertEquals(4, latest.migrate().migrationsExecuted);
     }
