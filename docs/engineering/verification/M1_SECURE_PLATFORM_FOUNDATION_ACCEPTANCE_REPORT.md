@@ -43,16 +43,16 @@ Preserved untouched: `V1`–`V25` migrations, `P6B`/`SQE`, `SOMNISENSE BASIC`, `
 - `SecurityConfigFailClosedTest`: **8/8 PASS**
 - **Total unit/security:** **`33/33 PASS`**
 
-### Real PostgreSQL 19 Testcontainers Integration Suites (`V1`–`V29`)
-- **Post-`V29` final verification run (`task-5175`):** **`23/23 PASS`** (`M1IdentityAndPatientDomainUnitTest`, `M1SecurePlatformFoundationIntegrationTest` upgrading `V25 → V29` with `36/36 FORCE RLS` & `NOBYPASSRLS`, `M3AIdentityTenantLifecycleIntegrationTest`, `M4AdminGovernanceIntegrationTest`, `M5PatientPortalBackendIntegrationTest`, `M5PatientPortalAdversarialIntegrationTest`).
-- **Pre-`V29` full regression against `V28` (no schema/API breaking changes in `V29`):**
-  - `M3BOidcBffSecurityIntegrationTest`, `M3CRlsSpringIntegrationTest`, `M3CV12RlsDatabaseMigrationTest`: **PASS** (batch 1: **`25/25 PASS`**)
-  - `M3CPoolSizeOneRlsIntegrationTest`, `M5PatientPortalPoolSizeOneIntegrationTest`, `M5Stage3CGpuLeaseIntegrationTest`, `P2V14MigrationAndUpgradeTest`, `P3AssetToInferenceBridgeTest` (`6/6`), `P4ClinicalWorkflowAndReportingTest` (`7/7`), `P6SecurityReliabilityHardeningTest` (`4/4`): **PASS**
-  - `M5Stage3BDurableQueueIntegrationTest`: **`3/3 PASS`** *(after aligning fixture lease-expiry helpers to superuser connection)*
-  - `M5V13DatabaseMigrationTest`: **`3/3 PASS`**
-  - `P1ContractRemediationIntegrationTest`: **PASS**
-  - `P2QcStage2QualificationTest`: **PASS**
-  - `P2QdRecoveryAndFencingIntegrationTest`: **`9/9 PASS`**
+### Consolidated Final Regression Directly Against `V1`–`V29` (2027-01-02)
+- Executed all **`26`** unit, security, and real PostgreSQL 19 Testcontainers suites in one consolidated run (`backend\mvnw.cmd -f backend/pom.xml -o test`): **`119/119 PASS`, `0` failures, `0` errors, `0` skipped** (`BUILD SUCCESS`, `5m14s`).
+  - Unit/security (`6` classes, `33` tests): `GlobalExceptionHandlerDiagnosticsTest` (`2`), `M1IdentityAndPatientDomainUnitTest` (`9`), `M4ProvisioningValidationUnitTest` (`1`), `M5PatientBackendUnitTest` (`3`), `P13IdentityRbacAndPatientDomainTest` (`10`), `SecurityConfigFailClosedTest` (`8`).
+  - Real PostgreSQL 19 Testcontainers (`20` classes, `86` tests): `M1SecurePlatformFoundationIntegrationTest` (upgrading `V25 → V29`, **`36/36 FORCE RLS`**, `somnisense_app` `NOBYPASSRLS`), `M3AIdentityTenantLifecycleIntegrationTest`, `M3BOidcBffSecurityIntegrationTest`, `M3CRlsSpringIntegrationTest`, `M3CV12RlsDatabaseMigrationTest`, `M3CPoolSizeOneRlsIntegrationTest`, `M4AdminGovernanceIntegrationTest`, `M5V13DatabaseMigrationTest`, `M5PatientPortalBackendIntegrationTest`, `M5PatientPortalAdversarialIntegrationTest`, `M5PatientPortalPoolSizeOneIntegrationTest`, `M5Stage3BDurableQueueIntegrationTest`, `M5Stage3CGpuLeaseIntegrationTest`, `P1ContractRemediationIntegrationTest`, `P2V14MigrationAndUpgradeTest`, `P2QcStage2QualificationTest`, `P2QdRecoveryAndFencingIntegrationTest`, `P3AssetToInferenceBridgeTest`, `P4ClinicalWorkflowAndReportingTest`, `P6SecurityReliabilityHardeningTest`.
+
+### Excluded / Held Files Reconciliation (`57` Original vs. `25` Short-Status Entries)
+- Verified against `docs/engineering/publication/GITHUB_PUBLICATION_MANIFEST.json`: **`57/57` `EXCLUDE` / `CONTINUE_HOLD` files present and SHA-256 intact** (`0` missing, `0` mismatched).
+- Breakdown: `.kilo` (`1`), `.vscode` (`1`), `docs/engineering/figma/release-1-blueprint.zip` (`1`), `docs/engineering/verification/*.webp` (`17`), `docs/quality_assurance/screenshots/ux_redesign/*.png` (`34`), `r7_cycle*.json` (`3`) = **`57`** files.
+- `git status --short -uall` shows **`58`** total untracked files (`57` original + `docs/engineering/verification/BACKEND_CURRENT_STATE_AUDIT.md`). Without `-uall`, Git collapses `.kilo/`, `.vscode/`, and `ux_redesign/` into 1 directory line each, producing the **`25`** entries shown by `git status --short`.
+- `git diff --name-only 94f6c722..HEAD -- backend/src/main/resources/db/migration/` confirms zero changes to `V1`–`V25`. `P6B`, `SQE`, `frontend/`, `simulator/`, and `SOMNISENSE BASIC` remain untouched.
 
 ---
 
