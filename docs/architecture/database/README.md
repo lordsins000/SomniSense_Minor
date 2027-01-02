@@ -1,116 +1,29 @@
-# SOMNISENSE ADVANCED — Database Setup & Schema Package Guide (`V1`–`V25`)
+# SOMNISENSE ADVANCED — Database Schema Package Index
 
-This directory contains the authoritative PostgreSQL 19.0 schema export, relationship diagrams, and machine-readable catalog inventory generated from a **fresh, isolated, disposable PostgreSQL 19 database** migrated sequentially through `V1`–`V25`.
+## Canonical Package: `V1`–`V31` (Current — Post-M3 Integration `681339e`)
 
-## Contents
+Generated from a **fresh, isolated, disposable PostgreSQL 19.0 database** migrated sequentially through `V1`–`V31` under `somnisense_migrator`, and restore-validated into a second fresh disposable PostgreSQL 19.0 database (`38/38 ENABLE + FORCE RLS`, `0` rows under `somnisense_app` with no GUCs, `0` security-scan hits).
 
 | File | Purpose |
 |---|---|
-| [`SOMNISENSE_SCHEMA_V1_V25.sql`](SOMNISENSE_SCHEMA_V1_V25.sql) | `pg_dump --schema-only` export (`236,994` bytes, SHA-256 `df07daf13778a4527abc39b8c1e37c2d939891d2d187a2468f05b473b6247289`). Zero rows, zero passwords, zero secrets. |
-| [`DATABASE_RELATIONSHIP_MAP.md`](DATABASE_RELATIONSHIP_MAP.md) | Domain-split Mermaid ER diagrams, explicit non-FK logical relationships, and all `53` FK constraints. |
-| [`schema_inventory_v1_v25.json`](schema_inventory_v1_v25.json) | Complete machine-readable JSON catalog of tables, columns, constraints, indexes, sequences, functions, triggers, RLS flags, and policies. |
-| [`../DATABASE_SCHEMA_REFERENCE.md`](../DATABASE_SCHEMA_REFERENCE.md) | Full human-readable data dictionary (`29` tables, `343` columns, `103` policies, `37` functions, `25` triggers, migration history). |
+| [`SOMNISENSE_SCHEMA_V1_V31.sql`](SOMNISENSE_SCHEMA_V1_V31.sql) | Schema-only `pg_dump` export (`310,194` bytes, SHA-256 `1c92038abdc719db40ed06687cd05d045ad0ccf167f1c2f2c393d11213a0b5cf`). Zero rows, zero credentials, zero secrets. |
+| [`schema_inventory_v1_v31.json`](schema_inventory_v1_v31.json) | Machine-readable catalog (`38` tables, `500` columns, `38` PKs, `75` FKs, `16` UQs, `249` CHECKs, `131` indexes, `1` sequence, `48` functions, `30` triggers, `163` RLS policies, grants). |
+| [`DATABASE_RELATIONSHIP_MAP_V1_V31.md`](DATABASE_RELATIONSHIP_MAP_V1_V31.md) | 8 domain-split Mermaid ER diagrams, complete `75`-FK catalog, and non-FK logical relationships. |
+| [`DATABASE_DATA_DICTIONARY_V1_V31.md`](DATABASE_DATA_DICTIONARY_V1_V31.md) | Every table & column (`500` columns) with types, nullability, defaults, constraints, indexes, sensitivity, and audit rules. |
+| [`DATABASE_ROLE_AND_RLS_MATRIX_V1_V31.md`](DATABASE_ROLE_AND_RLS_MATRIX_V1_V31.md) | Role boundaries (`system_admin`, `researcher_analyst`, `clinician_reviewer`, `ml_operator`, `patient`, `ROLE_notification_worker`, internal roles), grants, and all `163` live RLS policies. |
+| [`DATABASE_SETUP_AND_SCHEMA_GUIDE_V1_V31.md`](DATABASE_SETUP_AND_SCHEMA_GUIDE_V1_V31.md) | PG 19 prerequisites, role separation, Flyway vs schema-only restore, and RLS verification (placeholder credentials only). |
+| [`SCHEMA_CHANGELOG_V1_V31.md`](SCHEMA_CHANGELOG_V1_V31.md) | Chronological changelog of all `31` immutable forward-only migrations grouped by milestone. |
+| [`SomniSense_Frontend_Database_Handoff_V1_V31.zip`](SomniSense_Frontend_Database_Handoff_V1_V31.zip) | Frontend handoff bundle (`114,256` bytes, SHA-256 `d41ba2c69032a2d6be9d7578ca5b297eb7fc741654b4fad143c14652b5a14a66`) containing all 7 `V1`–`V31` artifacts + `somnisense-v1-openapi.json` + `FRONTEND_API_INTEGRATION_GUIDE.md` + `CHECKSUM_MANIFEST_SHA256.txt`. |
+
+> **Frontend teams integrate exclusively via HTTP API (`somnisense-v1-openapi.json`), never via direct database credentials.**
 
 ---
 
-## 1. Prerequisites
+## Historical Archive: `V1`–`V25` (Preserved Read-Only — Superseded by `V1`–`V31`)
 
-- **PostgreSQL:** `19.0` (`postgres:19.0-alpine3.23` Docker image or local PostgreSQL 19 installation).
-- **Extension prerequisite:** `pgcrypto` (trusted extension in PG19; created automatically by `V1` and declared in `SOMNISENSE_SCHEMA_V1_V25.sql` via `CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;`).
-- **Required roles (must exist BEFORE restoring the SQL export):**
-  - `somnisense_migrator`: `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS` (owns database, schema `public`, tables, and functions).
-  - `somnisense_app`: `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS` (Spring Boot runtime JDBC role, subject to all `FORCE RLS` policies).
-- **Credential rule:** Supply passwords transiently via environment variables or secret manager. Never commit `.env` files or write real passwords into SQL scripts or docs.
+Do **not** use these historical `V1`–`V25` files for M1–M3 development. They are retained intact for audit traceability:
 
----
-
-## 2. Create Roles & Safe Local Developer Database
-
-The canonical role-initialization script is [`../../../infra/postgres/init/01_init_roles.sh`](../../../infra/postgres/init/01_init_roles.sh). For a standalone local disposable database (`somnisense_dev_local`), run as PostgreSQL superuser (`postgres`):
-
-```sql
-CREATE DATABASE somnisense_dev_local;
-
-CREATE ROLE somnisense_migrator WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '<transient-migrator-password>';
-CREATE ROLE somnisense_app      WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '<transient-app-password>';
-
-REVOKE ALL ON DATABASE somnisense_dev_local FROM PUBLIC;
-ALTER DATABASE somnisense_dev_local OWNER TO somnisense_migrator;
-GRANT CONNECT ON DATABASE somnisense_dev_local TO somnisense_migrator, somnisense_app;
-```
-
-Then connect to `somnisense_dev_local` as `postgres`:
-
-```sql
-ALTER SCHEMA public OWNER TO somnisense_migrator;
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT USAGE, CREATE ON SCHEMA public TO somnisense_migrator;
-GRANT USAGE ON SCHEMA public TO somnisense_app;
-```
-
----
-
-## 3. Option A — Apply Migrations `V1`–`V25` Sequentially (Authoritative Workflow)
-
-Recommended for Flyway-managed environments (`Spring Boot` with `SPRING_FLYWAY_ENABLED=true` on a fresh isolated port) or direct ordered `psql` execution as `somnisense_migrator`:
-
-```powershell
-# Using psql against an isolated local DB (supply PGPASSWORD transiently in memory)
-$migDir = "backend\src\main\resources\db\migration"
-$migrations = Get-ChildItem $migDir -Filter "V*.sql" | Sort-Object { [int]($_.Name -replace "^V(\d+)__.*$", "$1") }
-foreach ($m in $migrations) {
-    psql -h 127.0.0.1 -p 55447 -U somnisense_migrator -d somnisense_dev_local -v ON_ERROR_STOP=1 -q -f $m.FullName
-    if ($LASTEXITCODE -ne 0) { throw "Migration failed: $($m.Name)" }
-}
-```
-
-> **Important:** After initial migration, set `SPRING_FLYWAY_ENABLED=false` for normal Spring Boot runtime startup so the app connects strictly as `somnisense_app`.
-
----
-
-## 4. Option B — Restore from `SOMNISENSE_SCHEMA_V1_V25.sql`
-
-Use this for rapid schema inspection, ER tooling, or spinning up a clean disposable clone **after** completing Section 2:
-
-```powershell
-psql -h 127.0.0.1 -p 55447 -U postgres -d somnisense_dev_local -v ON_ERROR_STOP=1 -f docs\architecture\database\SOMNISENSE_SCHEMA_V1_V25.sql
-```
-
-> **Note on `flyway_schema_history`:** Because `SOMNISENSE_SCHEMA_V1_V25.sql` was exported from a pure `psql` sequential `V1`–`V25` apply without Flyway metadata rows, it intentionally omits `flyway_schema_history`. For Flyway-tracked environments, use Option A (Section 3).
-
----
-
-## 5. Verify Roles, RLS & Connectivity
-
-```sql
--- 1. Confirm NOBYPASSRLS and NOSUPERUSER on both roles
-SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolinherit, rolbypassrls
-FROM pg_roles WHERE rolname IN ('somnisense_migrator', 'somnisense_app') ORDER BY rolname;
-
--- 2. Confirm 29/29 tables have ENABLE + FORCE RLS and 103 policies exist
-SELECT count(*) FILTER (WHERE relrowsecurity) AS rls_enabled,
-       count(*) FILTER (WHERE relforcerowsecurity) AS rls_forced
-FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = 'public' AND c.relkind = 'r';
-SELECT count(*) AS policies FROM pg_policies WHERE schemaname = 'public';
-
--- 3. Connect as somnisense_app with NO GUCs set: must return 0 rows everywhere
-SELECT current_user,
-       (SELECT count(*) FROM public.patients) AS patients,
-       (SELECT count(*) FROM public.recording_sessions) AS sessions,
-       (SELECT count(*) FROM public.clinical_reports) AS reports;
-```
-
-Expected baseline: `rls_enabled = 29`, `rls_forced = 29`, `policies = 103`, `somnisense_app|0|0|0`.
-
----
-
-## 6. Offline First `system_admin` Bootstrap (OIDC Mode)
-
-After configuring Keycloak OIDC, provision the very first `system_admin` **offline** as `somnisense_migrator` (never `somnisense_app`) using [`../../../infra/postgres/admin/bootstrap_first_system_admin.sql`](../../../infra/postgres/admin/bootstrap_first_system_admin.sql) — see [`../../engineering/KEYCLOAK_LOCAL_OIDC_RUNBOOK.md`](../../engineering/KEYCLOAK_LOCAL_OIDC_RUNBOOK.md).
-
-## 7. Safety Rules
-
-- Never run `docker compose down -v` on persistent project containers.
-- Never target the canonical `V12` container (`:5434`) or existing project databases for scratch experiments.
-- Never edit `V1`–`V25` directly; always add a new forward-only migration (`V26+`).
+- `SOMNISENSE_SCHEMA_V1_V25.sql` (`236,994` bytes, SHA-256 `df07daf13778a4527abc39b8c1e37c2d939891d2d187a2468f05b473b6247289`)
+- `schema_inventory_v1_v25.json` (`310,580` bytes)
+- `DATABASE_RELATIONSHIP_MAP.md` (`53` FKs)
+- [`../DATABASE_SCHEMA_REFERENCE.md`](../DATABASE_SCHEMA_REFERENCE.md) (`29` tables, `343` columns, `103` policies)
