@@ -13,6 +13,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.io.InputStream;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.springframework.stereotype.Component;
@@ -28,6 +32,11 @@ public class StreamValidator {
     private static final long MAX_WAV_HEADER_SCAN_BYTES = 65_536L;
     private static final int MAX_WAV_CHUNKS_TO_SCAN = 4_096;
     private static final long MAX_CSV_ROWS = 500_000L;
+    private static final long MAX_TOTAL_CSV_LINES = MAX_CSV_ROWS + 10_000L;
+    private static final int MAX_CSV_LINE_CHARS = 65_536;
+    private static final int MAX_CSV_COLUMNS = 128;
+    private static final long MAX_JSON_TOKENS = 1_000_000L;
+    private static final int MAX_JSON_DEPTH = 128;
     private static final Set<String> MISSING_CSV_TOKENS = Set.of("", "nan", "-", "na", "null", "none");
 
     public record FinalizationStreamMetrics(
@@ -49,17 +58,26 @@ public class StreamValidator {
     public int validateAndExtractSampleRateHz(DomainEnums.StreamKind kind, Path filePath) {
         return switch (kind) {
             case RAW_AUDIO_WAV -> validateWavPcm16(filePath).sampleRateHz();
-            case SPO2_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, true).sampleRateHz();
-            case HR_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, false).sampleRateHz();
+            case SPO2_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, true, null, null).sampleRateHz();
+            case HR_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, false, null, null).sampleRateHz();
             case ANNOTATIONS_JSON -> validateAnnotationsJson(filePath);
         };
     }
 
     public FinalizationStreamMetrics inspectForFinalization(DomainEnums.StreamKind kind, Path filePath) {
+        return inspectForFinalization(kind, filePath, null, null);
+    }
+
+    public FinalizationStreamMetrics inspectForFinalization(
+            DomainEnums.StreamKind kind,
+            Path filePath,
+            String mappedTimestampColumn,
+            String mappedMeasurementColumn
+    ) {
         return switch (kind) {
             case RAW_AUDIO_WAV -> validateWavPcm16(filePath);
-            case SPO2_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, true);
-            case HR_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, false);
+            case SPO2_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, true, mappedTimestampColumn, mappedMeasurementColumn);
+            case HR_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, false, mappedTimestampColumn, mappedMeasurementColumn);
             case ANNOTATIONS_JSON -> new FinalizationStreamMetrics(validateAnnotationsJson(filePath), null, null, null, null, null);
         };
     }
@@ -179,50 +197,68 @@ public class StreamValidator {
     }
 
     private FinalizationStreamMetrics validatePhysCsv1Hz(
-            DomainEnums.StreamKind kind, Path filePath, boolean strictFinalizationMode) {
+            DomainEnums.StreamKind kind,
+            Path filePath,
+            boolean strictFinalizationMode,
+            String mappedTimestampColumn,
+            String mappedMeasurementColumn
+    ) {
         var decoder = StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT);
         try (BufferedReader reader = new BufferedReader(new java.io.InputStreamReader(Files.newInputStream(filePath), decoder))) {
-            String header = reader.readLine();
+            String header = readBoundedLine(reader);
             if (header == null || header.isBlank()) {
                 throw new ApiExceptions.InvalidStreamException("CSV stream has empty header.");
             }
             if (header.charAt(0) == '\uFEFF') {
                 header = header.substring(1);
             }
-            String[] cols = header.trim().split(",", -1);
-            if (cols.length < 2) {
+            List<String> cols = parseCsvLine(header);
+            if (cols.size() < 2) {
                 throw new ApiExceptions.InvalidStreamException("CSV stream must include timestamp and measurement columns.");
+            }
+            if (cols.size() > MAX_CSV_COLUMNS) {
+                throw new ApiExceptions.InvalidStreamException("CSV stream exceeds maximum allowed column count (128).");
+            }
+            int tsIdx = resolveMappedColumnIndex(cols, mappedTimestampColumn, 0, "timestamp");
+            int measIdx = resolveMappedColumnIndex(cols, mappedMeasurementColumn, 1, "measurement");
+            if (tsIdx == measIdx) {
+                throw new ApiExceptions.InvalidStreamException("CSV timestamp and measurement columns must differ.");
             }
             if (strictFinalizationMode) {
                 for (String col : cols) {
-                    if (unquoteCsvCell(col).isEmpty()) {
+                    if (col.trim().isEmpty()) {
                         throw new ApiExceptions.InvalidStreamException("CSV header must not contain empty column names.");
                     }
                 }
-                if (looksNumeric(unquoteCsvCell(cols[0]))) {
+                if (looksNumeric(cols.get(tsIdx).trim())) {
                     throw new ApiExceptions.InvalidStreamException("CSV stream appears to be missing a non-numeric header row.");
                 }
             }
             long rowCount = 0L;
+            long totalLines = 0L;
             double firstTRel = Double.NaN;
             double prevTRel = Double.NEGATIVE_INFINITY;
             String line;
-            while ((line = reader.readLine()) != null) {
+            while ((line = readBoundedLine(reader)) != null) {
+                if (++totalLines > MAX_TOTAL_CSV_LINES) {
+                    throw new ApiExceptions.InvalidStreamException("CSV stream exceeds maximum total line limit.");
+                }
                 if (line.isBlank()) {
                     continue;
                 }
-                String[] parts = line.trim().split(",", -1);
-                if (parts.length != cols.length) {
+                List<String> parts = parseCsvLine(line);
+                if (parts.stream().allMatch(s -> s.trim().isEmpty())) {
+                    continue;
+                }
+                if (parts.size() != cols.size()) {
                     throw new ApiExceptions.InvalidStreamException("CSV row column count mismatch at row " + (rowCount + 1));
                 }
-                double tRel;
-                try {
-                    tRel = Double.parseDouble(unquoteCsvCell(parts[0]));
-                } catch (NumberFormatException ex) {
-                    throw new ApiExceptions.InvalidStreamException("Invalid numeric timestamp in CSV row " + (rowCount + 1));
+                if (rowCount >= MAX_CSV_ROWS) {
+                    throw new ApiExceptions.InvalidStreamException("CSV stream row count exceeds 500000 maximum limit.");
                 }
+                double tRel = parseFiniteCsvDouble(parts.get(tsIdx).trim(), "timestamp in CSV row " + (rowCount + 1));
                 boolean badOrder = tRel <= prevTRel;
                 double maxAllowedTimestamp = strictFinalizationMode ? MAX_SPO2_TIMESTAMP_SECONDS : MAX_DURATION_SECONDS;
                 if (!Double.isFinite(tRel) || tRel < 0.0 || badOrder || tRel > maxAllowedTimestamp) {
@@ -233,28 +269,26 @@ public class StreamValidator {
                     firstTRel = tRel;
                 }
                 prevTRel = tRel;
-                int checkCols = strictFinalizationMode ? parts.length : 2;
-                for (int c = 1; c < checkCols; c++) {
-                    String valTok = unquoteCsvCell(parts[c]);
+                if (strictFinalizationMode) {
+                    for (int c = 0; c < parts.size(); c++) {
+                        if (c == tsIdx) {
+                            continue;
+                        }
+                        String valTok = parts.get(c).trim();
+                        if (!MISSING_CSV_TOKENS.contains(valTok.toLowerCase(Locale.ROOT))) {
+                            double v = parseFiniteCsvDouble(valTok, "measurement in CSV row " + (rowCount + 1));
+                            if (c == measIdx && (v < 0.0 || v > 100.0)) {
+                                throw new ApiExceptions.InvalidStreamException("SpO2 values must be within [0, 100]%.");
+                            }
+                        }
+                    }
+                } else {
+                    String valTok = parts.get(measIdx).trim();
                     if (!MISSING_CSV_TOKENS.contains(valTok.toLowerCase(Locale.ROOT))) {
-                        double v;
-                        try {
-                            v = Double.parseDouble(valTok);
-                        } catch (NumberFormatException ex) {
-                            throw new ApiExceptions.InvalidStreamException("Invalid numeric measurement in CSV row " + (rowCount + 1));
-                        }
-                        if (!Double.isFinite(v)) {
-                            throw new ApiExceptions.InvalidStreamException("Non-finite values prohibited in " + kind);
-                        }
-                        if (strictFinalizationMode && c == 1 && (v < 0.0 || v > 100.0)) {
-                            throw new ApiExceptions.InvalidStreamException("SpO2 values must be within [0, 100]%.");
-                        }
+                        parseFiniteCsvDouble(valTok, "measurement in CSV row " + (rowCount + 1));
                     }
                 }
                 rowCount++;
-                if (rowCount > MAX_CSV_ROWS) {
-                    throw new ApiExceptions.InvalidStreamException("CSV stream row count exceeds 500000 maximum limit.");
-                }
             }
             if (rowCount == 0L) {
                 throw new ApiExceptions.InvalidStreamException("CSV stream contains header only with zero data rows.");
@@ -267,15 +301,115 @@ public class StreamValidator {
         }
     }
 
-    private static String unquoteCsvCell(String raw) {
-        String s = raw.trim();
-        if (s.length() >= 2 && s.charAt(0) == '"' && s.charAt(s.length() - 1) == '"') {
-            return s.substring(1, s.length() - 1).trim();
+    private static int resolveMappedColumnIndex(List<String> header, String requested, int defaultIdx, String label) {
+        if (requested == null || requested.isBlank()) {
+            return defaultIdx;
         }
-        return s;
+        String target = requested.trim();
+        for (int i = 0; i < header.size(); i++) {
+            if (header.get(i).trim().equals(target)) {
+                return i;
+            }
+        }
+        for (int i = 0; i < header.size(); i++) {
+            if (header.get(i).trim().equalsIgnoreCase(target)) {
+                return i;
+            }
+        }
+        String safeTarget = target.length() > 64 ? target.substring(0, 64) : target;
+        throw new ApiExceptions.InvalidStreamException(
+                "Mapped CSV " + label + " column '" + safeTarget + "' was not found in CSV header.");
+    }
+
+    private static double parseFiniteCsvDouble(String token, String label) {
+        if (token.indexOf('_') >= 0) {
+            throw new ApiExceptions.InvalidStreamException("Invalid numeric " + label);
+        }
+        double v;
+        try {
+            v = Double.parseDouble(token);
+        } catch (NumberFormatException ex) {
+            throw new ApiExceptions.InvalidStreamException("Invalid numeric " + label);
+        }
+        if (!Double.isFinite(v)) {
+            throw new ApiExceptions.InvalidStreamException("Non-finite values prohibited in " + label);
+        }
+        return v;
+    }
+
+    private static String readBoundedLine(BufferedReader reader) throws IOException {
+        StringBuilder sb = new StringBuilder(128);
+        int ch;
+        while ((ch = reader.read()) != -1) {
+            if (ch == '\n') {
+                return sb.toString();
+            }
+            if (ch == '\r') {
+                reader.mark(1);
+                int next = reader.read();
+                if (next != '\n' && next != -1) {
+                    reader.reset();
+                }
+                return sb.toString();
+            }
+            sb.append((char) ch);
+            if (sb.length() > MAX_CSV_LINE_CHARS) {
+                throw new ApiExceptions.InvalidStreamException("CSV line exceeds maximum length limit (65536).");
+            }
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
+    private static List<String> parseCsvLine(String line) {
+        List<String> fields = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inQuotes = false;
+        boolean justClosedQuote = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (inQuotes) {
+                if (c == '"') {
+                    if (i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                        current.append('"');
+                        i++;
+                    } else {
+                        inQuotes = false;
+                        justClosedQuote = true;
+                    }
+                } else {
+                    current.append(c);
+                }
+            } else if (justClosedQuote) {
+                if (c == ',') {
+                    fields.add(current.toString());
+                    current.setLength(0);
+                    justClosedQuote = false;
+                } else {
+                    throw new ApiExceptions.InvalidStreamException("Malformed RFC-4180 CSV: unexpected character after closing quote.");
+                }
+            } else if (c == '"') {
+                if (current.length() != 0) {
+                    throw new ApiExceptions.InvalidStreamException("Malformed RFC-4180 CSV: unexpected quote inside unquoted field.");
+                }
+                inQuotes = true;
+            } else if (c == ',') {
+                fields.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(c);
+            }
+        }
+        if (inQuotes) {
+            throw new ApiExceptions.InvalidStreamException("Malformed RFC-4180 CSV: unclosed quoted field.");
+        }
+        fields.add(current.toString());
+        return fields;
     }
 
     private static boolean looksNumeric(String token) {
+        if (token.indexOf('_') >= 0) {
+            return false;
+        }
         try {
             Double.parseDouble(token);
             return true;
@@ -284,28 +418,72 @@ public class StreamValidator {
         }
     }
 
+    private static final class JsonFrame {
+        final boolean isObject;
+        String currentField;
+
+        JsonFrame(boolean isObject) {
+            this.isObject = isObject;
+        }
+    }
+
     private int validateAnnotationsJson(Path filePath) {
-        // Streaming Jackson JsonParser validates arbitrarily large annotation files in O(nesting depth) memory
+        // Streaming Jackson JsonParser validates annotation files with container stack + token cap (parity with RecordingInspectorService)
         try (InputStream in = Files.newInputStream(filePath, StandardOpenOption.READ);
              JsonParser parser = objectMapper.createParser(in)) {
             JsonToken rootToken = parser.nextToken();
             if (rootToken != JsonToken.START_OBJECT && rootToken != JsonToken.START_ARRAY) {
                 throw new ApiExceptions.InvalidStreamException("Annotations JSON must be a JSON object or array.");
             }
-            String currentField = null;
+            Deque<JsonFrame> stack = new ArrayDeque<>();
+            stack.push(new JsonFrame(rootToken == JsonToken.START_OBJECT));
+            long tokenCount = 1L;
             while (true) {
                 JsonToken token = parser.nextToken();
                 if (token == null) {
                     break;
                 }
-                if (token == JsonToken.PROPERTY_NAME) {
-                    currentField = parser.currentName();
-                } else if ((token == JsonToken.VALUE_NUMBER_INT || token == JsonToken.VALUE_NUMBER_FLOAT)
-                        && ("t_rel_s".equals(currentField) || "onset_rel_s".equals(currentField) || "offset_rel_s".equals(currentField))) {
-                    double v = parser.getDoubleValue();
-                    if (!Double.isFinite(v) || v < 0.0) {
-                        throw new ApiExceptions.InvalidStreamException("Annotations relative timestamps must be finite and >= 0.0.");
+                if (++tokenCount > MAX_JSON_TOKENS) {
+                    throw new ApiExceptions.InvalidStreamException("Annotations JSON exceeded maximum token safety limit (1000000).");
+                }
+                JsonFrame top = stack.peek();
+                if (token == JsonToken.START_OBJECT) {
+                    if (top != null && top.isObject) {
+                        top.currentField = null;
                     }
+                    if (stack.size() >= MAX_JSON_DEPTH) {
+                        throw new ApiExceptions.InvalidStreamException("Annotations JSON exceeded maximum nesting depth (" + MAX_JSON_DEPTH + ").");
+                    }
+                    stack.push(new JsonFrame(true));
+                } else if (token == JsonToken.START_ARRAY) {
+                    if (top != null && top.isObject) {
+                        top.currentField = null;
+                    }
+                    if (stack.size() >= MAX_JSON_DEPTH) {
+                        throw new ApiExceptions.InvalidStreamException("Annotations JSON exceeded maximum nesting depth (" + MAX_JSON_DEPTH + ").");
+                    }
+                    stack.push(new JsonFrame(false));
+                } else if (token == JsonToken.END_OBJECT || token == JsonToken.END_ARRAY) {
+                    if (!stack.isEmpty()) {
+                        stack.pop();
+                    }
+                } else if (token == JsonToken.PROPERTY_NAME) {
+                    if (top != null && top.isObject) {
+                        top.currentField = parser.currentName();
+                    }
+                } else if (token == JsonToken.VALUE_NUMBER_INT || token == JsonToken.VALUE_NUMBER_FLOAT) {
+                    if (top != null && top.isObject) {
+                        String fld = top.currentField;
+                        top.currentField = null;
+                        if ("t_rel_s".equals(fld) || "onset_rel_s".equals(fld) || "offset_rel_s".equals(fld)) {
+                            double v = parser.getDoubleValue();
+                            if (!Double.isFinite(v) || v < 0.0) {
+                                throw new ApiExceptions.InvalidStreamException("Annotations relative timestamps must be finite and >= 0.0.");
+                            }
+                        }
+                    }
+                } else if (top != null && top.isObject) {
+                    top.currentField = null;
                 }
             }
             return 1;

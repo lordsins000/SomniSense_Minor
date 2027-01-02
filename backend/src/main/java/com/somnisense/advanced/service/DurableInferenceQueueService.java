@@ -108,6 +108,9 @@ public class DurableInferenceQueueService {
             String audioSha256,
             String spo2Key,
             String spo2Sha256,
+            String spo2TimestampColumn,
+            String spo2MeasurementColumn,
+            String spo2TimezoneOverride,
             String nasalKey,
             String nasalSha256,
             DomainEnums.SyncContract syncContract,
@@ -118,6 +121,31 @@ public class DurableInferenceQueueService {
             DomainEnums.OperatingRegime operatingRegime,
             DomainEnums.CalibrationStatus calibrationStatus
     ) {
+        public ClaimedRunInputs(
+                String patientPseudonym,
+                DomainEnums.CohortOrigin cohortOrigin,
+                String modelTag,
+                String bundleSha256,
+                String calibratorSha256,
+                String audioKey,
+                String audioSha256,
+                String spo2Key,
+                String spo2Sha256,
+                String nasalKey,
+                String nasalSha256,
+                DomainEnums.SyncContract syncContract,
+                double syncSlope,
+                double syncInterceptS,
+                String qcRuleProfile,
+                boolean applyQualitySafetyRules,
+                DomainEnums.OperatingRegime operatingRegime,
+                DomainEnums.CalibrationStatus calibrationStatus
+        ) {
+            this(patientPseudonym, cohortOrigin, modelTag, bundleSha256, calibratorSha256,
+                    audioKey, audioSha256, spo2Key, spo2Sha256, null, null, null,
+                    nasalKey, nasalSha256, syncContract, syncSlope, syncInterceptS,
+                    qcRuleProfile, applyQualitySafetyRules, operatingRegime, calibrationStatus);
+        }
     }
 
     public record RecoverySummary(
@@ -424,6 +452,7 @@ public class DurableInferenceQueueService {
                     // P3 Asset-to-Inference Bridge: ALWAYS prefer the run's pinned immutable snapshot
                     // in prediction_run_asset_inputs so later remaps or replacements never alter an enqueued run.
                     String audioKey = null, audioSha256 = null, spo2Key = null, spo2Sha256 = null;
+                    String spo2TsCol = null, spo2MeasCol = null, spo2TzOverride = null;
                     List<PredictionRunAssetInputEntity> pinned = runAssetInputRepository != null
                             ? runAssetInputRepository.findAllByRunIdOrderByStreamKindAsc(lease.runId())
                             : List.of();
@@ -441,6 +470,9 @@ public class DurableInferenceQueueService {
                             } else if (p.getStreamKind() == DomainEnums.StreamKind.SPO2_1HZ_CSV) {
                                 spo2Key = p.getStorageUri();
                                 spo2Sha256 = p.getSha256Hex();
+                                spo2TsCol = p.getTimestampColumn();
+                                spo2MeasCol = p.getMeasurementColumn();
+                                spo2TzOverride = p.getTimezoneOverride();
                             }
                         }
                     } else if (run.getAssetSource() == DomainEnums.AssetSource.STUDY_ASSET_VERSIONS) {
@@ -476,6 +508,9 @@ public class DurableInferenceQueueService {
                             audioSha256,
                             spo2Key,
                             spo2Sha256,
+                            spo2TsCol,
+                            spo2MeasCol,
+                            spo2TzOverride,
                             null,
                             null,
                             run.getSyncContractUsed(),

@@ -40,10 +40,26 @@ public class FastApiInferenceClient {
             String audio_expected_sha256,
             String spo2_uri,
             String spo2_expected_sha256,
+            String spo2_timestamp_column,
+            String spo2_measurement_column,
+            String spo2_timezone_override,
             double sync_slope,
             double sync_intercept_s,
             String qc_rule_profile
     ) {
+        public FastApiQualityAuditRequest(
+                UUID session_id,
+                String audio_uri,
+                String audio_expected_sha256,
+                String spo2_uri,
+                String spo2_expected_sha256,
+                double sync_slope,
+                double sync_intercept_s,
+                String qc_rule_profile
+        ) {
+            this(session_id, audio_uri, audio_expected_sha256, spo2_uri, spo2_expected_sha256,
+                    null, null, null, sync_slope, sync_intercept_s, qc_rule_profile);
+        }
     }
 
     public record FastApiQualityAuditResponse(
@@ -77,8 +93,19 @@ public class FastApiInferenceClient {
             String raw_audio_uri,
             String raw_audio_sha256,
             String spo2_uri,
-            String spo2_sha256
+            String spo2_sha256,
+            String spo2_timestamp_column,
+            String spo2_measurement_column,
+            String spo2_timezone_override
     ) {
+        public FastApiInferAssets(
+                String raw_audio_uri,
+                String raw_audio_sha256,
+                String spo2_uri,
+                String spo2_sha256
+        ) {
+            this(raw_audio_uri, raw_audio_sha256, spo2_uri, spo2_sha256, null, null, null);
+        }
     }
 
     public record FastApiInferRequest(

@@ -62,6 +62,15 @@ public class PredictionRunAssetInputEntity {
     @Column(name = "byte_size", nullable = false, updatable = false)
     private long byteSize;
 
+    @Column(name = "timestamp_column", updatable = false)
+    private String timestampColumn;
+
+    @Column(name = "measurement_column", updatable = false)
+    private String measurementColumn;
+
+    @Column(name = "timezone_override", updatable = false)
+    private String timezoneOverride;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -81,6 +90,26 @@ public class PredictionRunAssetInputEntity {
             String sha256Hex,
             long byteSize
     ) {
+        this(tenantId, sessionId, runId, streamKind, assetSource, assetVersionId,
+                legacyStreamAssetId, versionNumber, storageUri, sha256Hex, byteSize, null, null, null);
+    }
+
+    public PredictionRunAssetInputEntity(
+            UUID tenantId,
+            UUID sessionId,
+            UUID runId,
+            DomainEnums.StreamKind streamKind,
+            DomainEnums.AssetSource assetSource,
+            UUID assetVersionId,
+            UUID legacyStreamAssetId,
+            Integer versionNumber,
+            String storageUri,
+            String sha256Hex,
+            long byteSize,
+            String timestampColumn,
+            String measurementColumn,
+            String timezoneOverride
+    ) {
         this.tenantId = tenantId;
         this.sessionId = sessionId;
         this.runId = runId;
@@ -92,6 +121,9 @@ public class PredictionRunAssetInputEntity {
         this.storageUri = storageUri;
         this.sha256Hex = sha256Hex;
         this.byteSize = byteSize;
+        this.timestampColumn = timestampColumn;
+        this.measurementColumn = measurementColumn;
+        this.timezoneOverride = timezoneOverride;
         this.createdAt = Instant.now();
     }
 
@@ -107,5 +139,8 @@ public class PredictionRunAssetInputEntity {
     public String getStorageUri() { return storageUri; }
     public String getSha256Hex() { return sha256Hex; }
     public long getByteSize() { return byteSize; }
+    public String getTimestampColumn() { return timestampColumn; }
+    public String getMeasurementColumn() { return measurementColumn; }
+    public String getTimezoneOverride() { return timezoneOverride; }
     public Instant getCreatedAt() { return createdAt; }
 }

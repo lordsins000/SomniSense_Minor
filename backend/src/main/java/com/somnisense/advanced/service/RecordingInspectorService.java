@@ -46,6 +46,7 @@ public class RecordingInspectorService {
     private static final long MAX_WAV_HEADER_SCAN_BYTES = 65_536L;
     private static final int MAX_WAV_CHUNKS_TO_SCAN = 4_096;
     private static final long MAX_CSV_ROWS = 500_000L;
+    private static final long MAX_TOTAL_CSV_LINES = MAX_CSV_ROWS + 10_000L;
     private static final int MAX_CSV_LINE_CHARS = 65_536;
     private static final int MAX_CSV_COLUMNS = 128;
     private static final long MAX_JSON_TOKENS = 1_000_000L;
@@ -458,7 +459,13 @@ public class RecordingInspectorService {
             }
             String delimiter = detectDelimiter(rawHeader);
             evidence.put("delimiter", delimiter.equals("\t") ? "TAB" : delimiter);
-            String[] cols = stripLineEnding(rawHeader).split(java.util.regex.Pattern.quote(delimiter), -1);
+            String[] cols;
+            try {
+                cols = splitCsvRecord(stripLineEnding(rawHeader), delimiter);
+            } catch (IllegalArgumentException ex) {
+                findings.add(error("CSV_MALFORMED_QUOTES", "header", "CSV header contains malformed RFC-4180 quoting.", "Fix unclosed or misplaced quotes in the header row."));
+                return csvError(findings, evidence);
+            }
             if (cols.length < 2) {
                 findings.add(error("CSV_TOO_FEW_COLUMNS", "header", "CSV must contain at least a timestamp column and one measurement column.", "Provide a CSV with timestamp and physiological value columns."));
                 return csvError(findings, evidence);
@@ -467,16 +474,11 @@ public class RecordingInspectorService {
                 findings.add(error("CSV_TOO_MANY_COLUMNS", "header", "CSV exceeds maximum allowed column count (" + MAX_CSV_COLUMNS + ").", "Export only relevant physiological channels."));
                 return csvError(findings, evidence);
             }
-            String unquotedHeader0 = cols[0].trim().replaceAll("^\"|\"$", "").trim();
-            boolean headerLooksNumeric = looksNumeric(unquotedHeader0);
-            if (headerLooksNumeric) {
-                findings.add(warn("CSV_MISSING_HEADER", "header", "First column header appears numeric; file may be missing a header row.", "Confirm column mapping explicitly before submission."));
-            }
 
             String[] cleanCols = new String[cols.length];
             boolean hasEmptyHeaderCol = false;
             for (int i = 0; i < cols.length; i++) {
-                String trimmedCol = cols[i].trim().replaceAll("^\"|\"$", "").trim();
+                String trimmedCol = cols[i].trim();
                 if (trimmedCol.isEmpty()) {
                     hasEmptyHeaderCol = true;
                     cleanCols[i] = "col_" + i;
@@ -492,37 +494,51 @@ public class RecordingInspectorService {
             double[] maxs = new double[cols.length];
             for (int i = 0; i < cols.length; i++) { mins[i] = Double.POSITIVE_INFINITY; maxs[i] = Double.NEGATIVE_INFINITY; }
 
-            long rowCount = 0L, malformedRows = 0L;
+            long rowCount = 0L, totalLines = 0L, malformedRows = 0L;
             List<String[]> previewRows = new ArrayList<>();
             String line;
             while ((line = readBoundedLine(reader)) != null) {
+                if (++totalLines > MAX_TOTAL_CSV_LINES) {
+                    findings.add(error("CSV_ROW_LIMIT_EXCEEDED", "rows", "CSV exceeds maximum total line safety limit.", "Verify sampling rate and split oversized exports."));
+                    break;
+                }
                 if (line.isBlank()) continue;
-                String[] parts = stripLineEnding(line).split(java.util.regex.Pattern.quote(delimiter), -1);
+                String[] parts;
+                try {
+                    parts = splitCsvRecord(stripLineEnding(line), delimiter);
+                } catch (IllegalArgumentException ex) {
+                    malformedRows++;
+                    if (rowCount + malformedRows > MAX_CSV_ROWS) break;
+                    continue;
+                }
+                if (isAllBlankCells(parts)) continue;
                 if (parts.length != cols.length) {
                     malformedRows++;
                     if (rowCount + malformedRows > MAX_CSV_ROWS) break;
                     continue;
                 }
-                rowCount++;
-                if (previewRows.size() < 25) previewRows.add(parts);
-                for (int c = 0; c < cols.length; c++) {
-                    String tok = parts[c].trim().replaceAll("^\"|\"$", "");
-                    if (!MISSING_TOKENS.contains(tok.toLowerCase(Locale.ROOT))) {
-                        nonMissing[c]++;
-                        try {
-                            double v = Double.parseDouble(tok);
-                            if (Double.isFinite(v)) {
-                                numericCount[c]++;
-                                if (v < mins[c]) mins[c] = v;
-                                if (v > maxs[c]) maxs[c] = v;
-                            }
-                        } catch (NumberFormatException ignored) {
-                        }
-                    }
-                }
                 if (rowCount >= MAX_CSV_ROWS) {
                     findings.add(error("CSV_ROW_LIMIT_EXCEEDED", "rows", "CSV exceeds the 500,000-row safety limit.", "Verify sampling rate and split oversized exports."));
                     break;
+                }
+                rowCount++;
+                if (previewRows.size() < 25) previewRows.add(parts);
+                for (int c = 0; c < cols.length; c++) {
+                    String tok = parts[c].trim();
+                    if (!MISSING_TOKENS.contains(tok.toLowerCase(Locale.ROOT))) {
+                        nonMissing[c]++;
+                        if (tok.indexOf('_') < 0) {
+                            try {
+                                double v = Double.parseDouble(tok);
+                                if (Double.isFinite(v)) {
+                                    numericCount[c]++;
+                                    if (v < mins[c]) mins[c] = v;
+                                    if (v > maxs[c]) maxs[c] = v;
+                                }
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
+                    }
                 }
             }
 
@@ -547,6 +563,13 @@ public class RecordingInspectorService {
 
             int tsIdx = resolveColumnIndex(candidates, overrideTsCol, "TIMESTAMP");
             int measIdx = resolveMeasurementIndex(candidates, overrideMeasCol, overrideKind, tsIdx);
+            int headerCheckIdx = tsIdx >= 0 ? tsIdx : 0;
+            boolean headerLooksNumeric = looksNumeric(cleanCols[headerCheckIdx]);
+            if (headerLooksNumeric) {
+                findings.add(warn("CSV_MISSING_HEADER", "header",
+                        "Timestamp column header appears numeric; file may be missing a header row.",
+                        "Confirm column mapping explicitly before submission."));
+            }
 
             if (overrideTsCol != null && !overrideTsCol.isBlank() && tsIdx < 0) {
                 findings.add(error("OVERRIDE_TIMESTAMP_COLUMN_NOT_FOUND", "timestampColumn",
@@ -574,12 +597,19 @@ public class RecordingInspectorService {
                 try (BufferedReader r2 = new BufferedReader(new InputStreamReader(Files.newInputStream(filePath), StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)))) {
                     readBoundedLine(r2); // skip header
                     long pass2Rows = 0L;
+                    long pass2Lines = 0L;
                     while ((line = readBoundedLine(r2)) != null) {
+                        if (++pass2Lines > MAX_TOTAL_CSV_LINES) break;
                         if (line.isBlank()) continue;
-                        String[] parts = stripLineEnding(line).split(java.util.regex.Pattern.quote(delimiter), -1);
-                        if (parts.length != cols.length) continue;
+                        String[] parts;
+                        try {
+                            parts = splitCsvRecord(stripLineEnding(line), delimiter);
+                        } catch (IllegalArgumentException ex) {
+                            continue;
+                        }
+                        if (isAllBlankCells(parts) || parts.length != cols.length) continue;
                         if (++pass2Rows > MAX_CSV_ROWS) break;
-                        String rawTs = parts[tsIdx].trim().replaceAll("^\"|\"$", "");
+                        String rawTs = parts[tsIdx].trim();
                         ParsedTimestamp parsed = parseTimestamp(rawTs, rawPrevTimeOfDay, rolloverOffsetS, firstInstant);
                         if (parsed == null) {
                             badTimestamps++;
@@ -753,15 +783,15 @@ public class RecordingInspectorService {
                             "SpO2 CSV header must not contain empty column names.",
                             "Name every column clearly (for example: t_rel_s,spo2_pct)."));
                 }
-                if (tsIdx > 0) {
+                if (tsIdx > 0 && (overrideTsCol == null || overrideTsCol.isBlank())) {
                     findings.add(error("CSV_TIMESTAMP_COLUMN_POSITION", "timestamp",
-                            "SpO2 timestamp column must be column 0 for P6B finalization and inference.",
-                            "Place the relative timestamp column first (for example: t_rel_s,spo2_pct)."));
+                            "SpO2 timestamp column must be column 0 unless explicitly mapped via guided column mapping.",
+                            "Place the relative timestamp column first or explicitly confirm the timestamp column mapping."));
                 }
-                if (measIdx >= 0 && measIdx != 1) {
+                if (measIdx >= 0 && measIdx != 1 && (overrideMeasCol == null || overrideMeasCol.isBlank())) {
                     findings.add(error("CSV_MEASUREMENT_COLUMN_POSITION", "measurement",
-                            "SpO2 measurement column must be column 1 for P6B inference (quality_audit reads column 1).",
-                            "Place SpO2 immediately after the timestamp column (for example: t_rel_s,spo2_pct)."));
+                            "SpO2 measurement column must be column 1 unless explicitly mapped via guided column mapping.",
+                            "Place SpO2 immediately after the timestamp column or explicitly confirm the measurement column mapping."));
                 }
                 if (!"RELATIVE_SECONDS".equals(tsFormat) && !"UNKNOWN".equals(tsFormat)) {
                     findings.add(error("CSV_NON_RELATIVE_TIMESTAMP_UNSUPPORTED", "timestamp",
@@ -783,7 +813,10 @@ public class RecordingInspectorService {
                             "SpO2 CSV contains " + malformedRows + " row(s) with mismatched column counts; P6B finalization rejects malformed rows.",
                             "Fix truncated or misaligned rows before re-uploading."));
                 }
-                for (int c = 1; c < cleanCols.length; c++) {
+                for (int c = 0; c < cleanCols.length; c++) {
+                    if (c == tsIdx) {
+                        continue;
+                    }
                     if (nonMissing[c] > numericCount[c]) {
                         findings.add(error("CSV_NON_NUMERIC_MEASUREMENT", cleanCols[c],
                                 "SpO2 CSV column '" + cleanCols[c] + "' contains non-numeric value(s) outside missing tokens ('', nan, na, null, none, -).",
@@ -949,10 +982,76 @@ public class RecordingInspectorService {
         return sb.length() == 0 ? null : sb.toString();
     }
 
+    private static String[] splitCsvRecord(String line, String delimiter) {
+        if (!",".equals(delimiter)) {
+            String[] raw = line.split(java.util.regex.Pattern.quote(delimiter), -1);
+            for (int i = 0; i < raw.length; i++) {
+                raw[i] = raw[i].trim().replaceAll("^\"|\"$", "");
+            }
+            return raw;
+        }
+        List<String> fields = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inQuotes = false;
+        boolean justClosedQuote = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (inQuotes) {
+                if (c == '"') {
+                    if (i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                        current.append('"');
+                        i++;
+                    } else {
+                        inQuotes = false;
+                        justClosedQuote = true;
+                    }
+                } else {
+                    current.append(c);
+                }
+            } else if (justClosedQuote) {
+                if (c == ',') {
+                    fields.add(current.toString());
+                    current.setLength(0);
+                    justClosedQuote = false;
+                } else {
+                    throw new IllegalArgumentException("Unexpected character after closing quote.");
+                }
+            } else if (c == '"') {
+                if (current.length() != 0) {
+                    throw new IllegalArgumentException("Unexpected quote inside unquoted field.");
+                }
+                inQuotes = true;
+            } else if (c == ',') {
+                fields.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(c);
+            }
+        }
+        if (inQuotes) {
+            throw new IllegalArgumentException("Unclosed quoted field.");
+        }
+        fields.add(current.toString());
+        return fields.toArray(String[]::new);
+    }
+
+    private static boolean isAllBlankCells(String[] parts) {
+        for (String p : parts) {
+            if (!p.trim().isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static int resolveColumnIndex(List<P2Dtos.ColumnCandidate> cols, String overrideName, String targetRole) {
         if (overrideName != null && !overrideName.isBlank()) {
+            String target = overrideName.trim();
             for (var c : cols) {
-                if (c.name().equalsIgnoreCase(overrideName.trim())) return c.index();
+                if (c.name().equals(target)) return c.index();
+            }
+            for (var c : cols) {
+                if (c.name().equalsIgnoreCase(target)) return c.index();
             }
             return -1;
         }
@@ -964,8 +1063,12 @@ public class RecordingInspectorService {
 
     private static int resolveMeasurementIndex(List<P2Dtos.ColumnCandidate> cols, String overrideName, DomainEnums.StreamKind overrideKind, int tsIdx) {
         if (overrideName != null && !overrideName.isBlank()) {
+            String target = overrideName.trim();
             for (var c : cols) {
-                if (c.name().equalsIgnoreCase(overrideName.trim())) return c.index();
+                if (c.name().equals(target)) return c.index();
+            }
+            for (var c : cols) {
+                if (c.name().equalsIgnoreCase(target)) return c.index();
             }
             return -1;
         }

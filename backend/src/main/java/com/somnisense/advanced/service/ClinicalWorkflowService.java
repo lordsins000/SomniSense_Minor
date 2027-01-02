@@ -251,14 +251,16 @@ public class ClinicalWorkflowService {
                     prev.name(), DomainEnums.ClinicalWorkflowStatus.AWAITING_DOCTOR_REVIEW.name(),
                     req.note(), actor, "researcher_analyst", UUID.fromString(RequestCorrelation.currentOrCreate())
             ));
-            notificationService.emit(
+            notificationService.emitIdempotent(
                     tenantId, null, assignedDoctor,
                     DomainEnums.NotificationRecipientRole.clinician_reviewer,
                     DomainEnums.WorkflowNotificationType.STUDY_SUBMITTED_FOR_REVIEW,
                     sessionId, null,
                     "Study submitted for doctor review",
                     "A sleep study is awaiting your clinical review.",
-                    actor
+                    actor,
+                    "submit:" + sessionId + ":v" + session.getWorkflowVersion(),
+                    null
             );
             auditService.record(auth, "CLINICAL_SUBMIT_FOR_REVIEW", "session:" + sessionId, DomainEnums.AuditOutcome.ALLOW);
         });
@@ -340,14 +342,16 @@ public class ClinicalWorkflowService {
                     prev.name(), DomainEnums.ClinicalWorkflowStatus.RETURNED_FOR_CORRECTION.name(),
                     req.note(), actor, "clinician_reviewer", UUID.fromString(RequestCorrelation.currentOrCreate())
             ));
-            notificationService.emit(
+            notificationService.emitIdempotent(
                     tenantId, null, session.getOwnerSubject(),
                     DomainEnums.NotificationRecipientRole.researcher_analyst,
                     DomainEnums.WorkflowNotificationType.STUDY_RETURNED_FOR_CORRECTION,
                     sessionId, null,
                     "Study returned for correction",
                     "An assigned clinician returned this study for correction. Open the review log for details.",
-                    actor
+                    actor,
+                    "return-correction:" + sessionId + ":v" + session.getWorkflowVersion(),
+                    null
             );
             auditService.record(auth, "CLINICAL_RETURNED_FOR_CORRECTION", "session:" + sessionId, DomainEnums.AuditOutcome.ALLOW);
         });
@@ -397,14 +401,16 @@ public class ClinicalWorkflowService {
             ));
 
             if (assignedDoctor != null && !assignedDoctor.isBlank()) {
-                notificationService.emit(
+                notificationService.emitIdempotent(
                         tenantId, null, assignedDoctor,
                         DomainEnums.NotificationRecipientRole.clinician_reviewer,
                         DomainEnums.WorkflowNotificationType.STUDY_RESUBMITTED,
                         sessionId, null,
                         "Study resubmitted for review",
                         "A previously returned study has been corrected and resubmitted for your review.",
-                        actor
+                        actor,
+                        "resubmit:" + sessionId + ":v" + session.getWorkflowVersion(),
+                        null
                 );
             }
             auditService.record(auth, "CLINICAL_RESUBMITTED", "session:" + sessionId, DomainEnums.AuditOutcome.ALLOW);
@@ -445,14 +451,16 @@ public class ClinicalWorkflowService {
                     req.note(), actor, "researcher_analyst", UUID.fromString(RequestCorrelation.currentOrCreate())
             ));
             if (assignedDoctor != null && !assignedDoctor.isBlank()) {
-                notificationService.emit(
+                notificationService.emitIdempotent(
                         tenantId, null, assignedDoctor,
                         DomainEnums.NotificationRecipientRole.clinician_reviewer,
                         DomainEnums.WorkflowNotificationType.STUDY_CANCELLED,
                         sessionId, null,
                         "Review submission cancelled",
                         "A pending study review submission was cancelled by study staff.",
-                        actor
+                        actor,
+                        "cancel-review:" + sessionId + ":v" + session.getWorkflowVersion(),
+                        null
                 );
             }
             auditService.record(auth, "CLINICAL_REVIEW_CANCELLED", "session:" + sessionId, DomainEnums.AuditOutcome.ALLOW);
@@ -500,24 +508,28 @@ public class ClinicalWorkflowService {
                     UUID.fromString(RequestCorrelation.currentOrCreate())
             ));
             if (isStaff && assignedDoctor != null && !assignedDoctor.isBlank()) {
-                notificationService.emit(
+                notificationService.emitIdempotent(
                         tenantId, null, assignedDoctor,
                         DomainEnums.NotificationRecipientRole.clinician_reviewer,
                         DomainEnums.WorkflowNotificationType.REVISION_REQUESTED,
                         sessionId, null,
                         "Clinical report revision requested",
                         "A new revision cycle was requested; prior approved/released report versions remain immutable.",
-                        actor
+                        actor,
+                        "revision-requested:" + sessionId + ":v" + session.getWorkflowVersion(),
+                        null
                 );
             } else if (isDoctor) {
-                notificationService.emit(
+                notificationService.emitIdempotent(
                         tenantId, null, session.getOwnerSubject(),
                         DomainEnums.NotificationRecipientRole.researcher_analyst,
                         DomainEnums.WorkflowNotificationType.REVISION_REQUESTED,
                         sessionId, null,
                         "Clinical report revision started",
                         "An assigned clinician started a revision cycle; prior report versions remain immutable.",
-                        actor
+                        actor,
+                        "revision-started:" + sessionId + ":v" + session.getWorkflowVersion(),
+                        null
                 );
             }
             auditService.record(auth, "CLINICAL_REVISION_REQUESTED", "session:" + sessionId, DomainEnums.AuditOutcome.ALLOW);

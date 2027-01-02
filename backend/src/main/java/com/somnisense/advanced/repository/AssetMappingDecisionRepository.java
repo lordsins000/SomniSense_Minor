@@ -7,5 +7,6 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface AssetMappingDecisionRepository extends JpaRepository<AssetMappingDecisionEntity, UUID> {
     List<AssetMappingDecisionEntity> findAllByAssetVersionIdOrderByDecidedAtDesc(UUID assetVersionId);
+    List<AssetMappingDecisionEntity> findAllByAssetVersionIdOrderByDecidedAtDescDecisionIdDesc(UUID assetVersionId);
     List<AssetMappingDecisionEntity> findAllBySessionIdOrderByDecidedAtDesc(UUID sessionId);
 }

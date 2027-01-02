@@ -414,14 +414,16 @@ public class ClinicalReportService {
                                 : "Approved clinical report version v" + savedReport.getVersionNumber(),
                         actor, "clinician_reviewer", UUID.fromString(RequestCorrelation.currentOrCreate())
                 ));
-                notificationService.emit(
+                notificationService.emitIdempotent(
                         tenantId, null, session.getOwnerSubject(),
                         DomainEnums.NotificationRecipientRole.researcher_analyst,
                         DomainEnums.WorkflowNotificationType.REPORT_APPROVED,
                         sessionId, savedReport.getReportId(),
                         "Clinical report approved",
                         "Report v" + savedReport.getVersionNumber() + " was approved by an assigned clinician (not yet released to patient).",
-                        actor
+                        actor,
+                        "report-approved:" + savedReport.getReportId(),
+                        null
                 );
                 auditService.record(auth, "CLINICAL_REPORT_APPROVED", "report:" + reportId, DomainEnums.AuditOutcome.ALLOW);
                 return toResponse(savedReport);
@@ -476,14 +478,16 @@ public class ClinicalReportService {
                     prev.name(), DomainEnums.ClinicalWorkflowStatus.REJECTED.name(),
                     req.reason(), actor, "clinician_reviewer", UUID.fromString(RequestCorrelation.currentOrCreate())
             ));
-            notificationService.emit(
+            notificationService.emitIdempotent(
                     tenantId, null, session.getOwnerSubject(),
                     DomainEnums.NotificationRecipientRole.researcher_analyst,
                     DomainEnums.WorkflowNotificationType.STUDY_REJECTED,
                     sessionId, savedReport.getReportId(),
                     "Clinical review rejected",
                     "Report v" + savedReport.getVersionNumber() + " was rejected. Review the clinician rationale before resubmitting.",
-                    actor
+                    actor,
+                    "report-rejected:" + savedReport.getReportId(),
+                    null
             );
             auditService.record(auth, "CLINICAL_REPORT_REJECTED", "report:" + reportId, DomainEnums.AuditOutcome.ALLOW);
             return toResponse(savedReport);
@@ -542,14 +546,16 @@ public class ClinicalReportService {
             ));
 
             // Notify staff owner
-            notificationService.emit(
+            notificationService.emitIdempotent(
                     tenantId, null, session.getOwnerSubject(),
                     DomainEnums.NotificationRecipientRole.researcher_analyst,
                     DomainEnums.WorkflowNotificationType.REPORT_RELEASED,
                     sessionId, savedReport.getReportId(),
                     "Clinical report released",
                     "Report v" + savedReport.getVersionNumber() + " has been explicitly released to the patient portal.",
-                    actor
+                    actor,
+                    "report-released:" + savedReport.getReportId() + ":staff",
+                    null
             );
 
             // Notify actively linked patient ONLY if PORTAL_SUMMARY_READ consent is GRANTED (W6).
@@ -566,14 +572,16 @@ public class ClinicalReportService {
                                 tenantId, session.getPatient().getPatientId(), recipient.getUserId(),
                                 DomainEnums.ConsentScope.PORTAL_SUMMARY_READ);
                 if (latestConsent.isPresent() && latestConsent.get().getEventType() == DomainEnums.ConsentEventType.GRANTED) {
-                    notificationService.emit(
+                    notificationService.emitIdempotent(
                             tenantId, recipient.getUserId(), recipient.getOidcSubject(),
                             DomainEnums.NotificationRecipientRole.patient,
                             DomainEnums.WorkflowNotificationType.REPORT_RELEASED,
                             sessionId, savedReport.getReportId(),
                             "New clinician-released report available",
                             "A clinician has released a new report for your account. Open My reports to review it.",
-                            actor
+                            actor,
+                            "report-released:" + savedReport.getReportId() + ":patient:" + recipient.getUserId(),
+                            null
                     );
                 }
             }

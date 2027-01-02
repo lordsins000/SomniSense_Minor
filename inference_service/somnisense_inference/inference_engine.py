@@ -411,7 +411,12 @@ def run_runtime_inference(
             forbid_staging=True,
             expected_sha256=req.assets.spo2_sha256,
         )
-        t_csv, s_csv, _ = read_spo2_csv_series(csv_path, max_bytes=max_csv_bytes)
+        t_csv, s_csv, _ = read_spo2_csv_series(
+            csv_path,
+            max_bytes=max_csv_bytes,
+            timestamp_column=req.assets.spo2_timestamp_column,
+            measurement_column=req.assets.spo2_measurement_column,
+        )
         if len(t_csv) > 0:
             n_spo2 = max(1, int(math.ceil(float(t_csv[-1]))) + 1)
             if n_spo2 > MAX_RECORDING_SECONDS:

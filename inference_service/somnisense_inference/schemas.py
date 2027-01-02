@@ -52,6 +52,9 @@ class QualityAuditRequest(StrictBaseModel):
     audio_expected_sha256: Optional[str] = None
     spo2_uri: Optional[str] = None
     spo2_expected_sha256: Optional[str] = None
+    spo2_timestamp_column: Optional[str] = Field(default=None, max_length=255)
+    spo2_measurement_column: Optional[str] = Field(default=None, max_length=255)
+    spo2_timezone_override: Optional[str] = Field(default=None, max_length=64)
     sync_slope: float = Field(default=1.0, ge=0.1, le=10.0)
     sync_intercept_s: float = Field(default=0.0, ge=-172_800.0, le=172_800.0)
     qc_rule_profile: Literal[
@@ -111,6 +114,9 @@ class InferAssetsDto(StrictBaseModel):
     raw_audio_sha256: Optional[str] = None
     spo2_uri: Optional[str] = None
     spo2_sha256: Optional[str] = None
+    spo2_timestamp_column: Optional[str] = Field(default=None, max_length=255)
+    spo2_measurement_column: Optional[str] = Field(default=None, max_length=255)
+    spo2_timezone_override: Optional[str] = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def _require_sha_when_uri_present(self) -> "InferAssetsDto":

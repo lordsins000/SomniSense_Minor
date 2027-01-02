@@ -45,4 +45,13 @@ public class NotificationController {
     ) {
         return notificationService.markRead(notificationId, authentication);
     }
+
+    @GetMapping("/{notificationId}/deliveries")
+    @PreAuthorize("hasAnyRole('researcher_analyst','clinician_reviewer','patient')")
+    public List<WorkflowNotificationService.DeliveryAttemptResponse> listDeliveries(
+            @PathVariable UUID notificationId,
+            Authentication authentication
+    ) {
+        return notificationService.listDeliveryAttempts(notificationId, authentication);
+    }
 }

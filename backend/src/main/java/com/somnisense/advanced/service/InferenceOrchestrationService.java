@@ -630,7 +630,9 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 var rAudio = resolved.find(DomainEnums.StreamKind.RAW_AUDIO_WAV);
                 var rSpo2 = resolved.find(DomainEnums.StreamKind.SPO2_1HZ_CSV);
                 audioRef = rAudio != null ? new StreamAssetRef(rAudio.storageUri(), rAudio.sha256Hex()) : null;
-                spo2Ref = rSpo2 != null ? new StreamAssetRef(rSpo2.storageUri(), rSpo2.sha256Hex()) : null;
+                spo2Ref = rSpo2 != null ? new StreamAssetRef(
+                        rSpo2.storageUri(), rSpo2.sha256Hex(),
+                        rSpo2.timestampColumn(), rSpo2.measurementColumn(), rSpo2.timezoneOverride()) : null;
             } else {
                 Map<DomainEnums.StreamKind, StreamAssetEntity> assets = streamAssetRepository
                         .findAllBySession_SessionIdOrderByCreatedAtAsc(sessionId)
@@ -674,6 +676,9 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                         input.audio() != null ? input.audio().sha256Hex() : null,
                         input.spo2() != null ? input.spo2().storageKey() : null,
                         input.spo2() != null ? input.spo2().sha256Hex() : null,
+                        input.spo2() != null ? input.spo2().timestampColumn() : null,
+                        input.spo2() != null ? input.spo2().measurementColumn() : null,
+                        input.spo2() != null ? input.spo2().timezoneOverride() : null,
                         input.slope(),
                         input.intercept(),
                         profile
@@ -830,7 +835,9 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 var rAudio = resolved.find(DomainEnums.StreamKind.RAW_AUDIO_WAV);
                 var rSpo2 = resolved.find(DomainEnums.StreamKind.SPO2_1HZ_CSV);
                 audioRef = rAudio != null ? new StreamAssetRef(rAudio.storageUri(), rAudio.sha256Hex()) : null;
-                spo2Ref = rSpo2 != null ? new StreamAssetRef(rSpo2.storageUri(), rSpo2.sha256Hex()) : null;
+                spo2Ref = rSpo2 != null ? new StreamAssetRef(
+                        rSpo2.storageUri(), rSpo2.sha256Hex(),
+                        rSpo2.timestampColumn(), rSpo2.measurementColumn(), rSpo2.timezoneOverride()) : null;
             } else {
                 Map<DomainEnums.StreamKind, StreamAssetEntity> assets = streamAssetRepository
                         .findAllBySession_SessionIdOrderByCreatedAtAsc(sessionId)
@@ -1029,7 +1036,10 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                                     a.versionNumber(),
                                     a.storageUri(),
                                     a.sha256Hex(),
-                                    a.byteSize()
+                                    a.byteSize(),
+                                    a.timestampColumn(),
+                                    a.measurementColumn(),
+                                    a.timezoneOverride()
                             ))
                             .toList();
                     runAssetInputRepository.saveAllAndFlush(pinnedRows);
@@ -1522,7 +1532,10 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                                 inputs.audioKey(),
                                 inputs.audioSha256(),
                                 inputs.spo2Key(),
-                                inputs.spo2Sha256()
+                                inputs.spo2Sha256(),
+                                inputs.spo2TimestampColumn(),
+                                inputs.spo2MeasurementColumn(),
+                                inputs.spo2TimezoneOverride()
                         ),
                         inputs.syncContract().name(),
                         inputs.syncSlope(),
@@ -1961,7 +1974,16 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
         }
     }
 
-    private record StreamAssetRef(String storageKey, String sha256Hex) {
+    private record StreamAssetRef(
+            String storageKey,
+            String sha256Hex,
+            String timestampColumn,
+            String measurementColumn,
+            String timezoneOverride
+    ) {
+        StreamAssetRef(String storageKey, String sha256Hex) {
+            this(storageKey, sha256Hex, null, null, null);
+        }
     }
 
     private static StreamAssetRef toAssetRef(StreamAssetEntity entity) {
@@ -2008,7 +2030,10 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                                     audio != null ? audio.storageKey() : null,
                                     audio != null ? audio.sha256Hex() : null,
                                     spo2 != null ? spo2.storageKey() : null,
-                                    spo2 != null ? spo2.sha256Hex() : null
+                                    spo2 != null ? spo2.sha256Hex() : null,
+                                    spo2 != null ? spo2.timestampColumn() : null,
+                                    spo2 != null ? spo2.measurementColumn() : null,
+                                    spo2 != null ? spo2.timezoneOverride() : null
                             ),
                             syncContract.name(),
                             syncSlope,
@@ -2329,7 +2354,9 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 spo2Meta = blobStorage.inspectVerifiedAsset(
                         spo2.storageKey(),
                         spo2.sha256Hex(),
-                        path -> streamValidator.inspectForFinalization(DomainEnums.StreamKind.SPO2_1HZ_CSV, path)
+                        path -> streamValidator.inspectForFinalization(
+                                DomainEnums.StreamKind.SPO2_1HZ_CSV, path,
+                                spo2.timestampColumn(), spo2.measurementColumn())
                 );
             }
         } catch (ApiExceptions.ChecksumMismatchException ex) {
